@@ -1,6 +1,6 @@
 {
   "name": "div-launcher",
-  "version": "1.2.8",
+  "version": "1.3.0",
   "description": "Custom Minecraft Launcher",
   "author": "Diverlin",
   "license": "Proprietary",
@@ -45,6 +45,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1075.0",
     "@aws-sdk/lib-storage": "^3.1075.0",
+    "@diverlin/uikit": "github:D1verlin/diverlin-uikit",
     "adm-zip": "^0.5.16",
     "archiver": "^7.0.1",
     "axios": "^1.13.6",

@@ -1,16 +1,16 @@
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from '../utils/i18n';
+import { GlassPanel, DvButton, DvSegmented, Divider } from '../components/dv';
 
 export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
-  const { t } = useTranslation();
+  const { lang, t } = useTranslation();
   const [loginMode, setLoginMode] = useState('login'); // 'login' | 'register' | 'offline'
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  
+
   const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState(null); // { type: 'success' | 'error' | 'info', text: string }
+  const [message, setMessage] = useState(null);
   const [twoFactorRequired, setTwoFactorRequired] = useState(false);
   const [twoFactorCode, setTwoFactorCode] = useState('');
 
@@ -58,7 +58,7 @@ export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
         setMessage({ type: 'error', text: t('login_err_password_match') });
         return;
       }
-      
+
       setLoading(true);
       try {
         const result = await window.electronAPI.customRegister(username, password);
@@ -102,7 +102,7 @@ export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
             webToken: result.webToken,
             is_admin: result.is_admin,
             badge: result.badge,
-            two_factor_enabled: result.two_factor_enabled
+            two_factor_enabled: result.two_factor_enabled,
           });
         } else {
           setMessage({ type: 'error', text: result.error || t('login_err_login') });
@@ -129,7 +129,7 @@ export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
           accessToken: result.accessToken,
           webToken: result.webToken,
           is_admin: result.is_admin,
-          badge: result.badge
+          badge: result.badge,
         });
       } else {
         setMessage({ type: 'error', text: result.error || 'Не удалось войти через Google' });
@@ -141,58 +141,9 @@ export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
     }
   };
 
-  const glassCard = {
-    background: 'rgba(10, 10, 16, 0.55)',
-    backdropFilter: 'blur(30px)',
-    WebkitBackdropFilter: 'blur(30px)',
-    border: '1px solid rgba(255, 255, 255, 0.08)',
-    borderRadius: '24px',
-    padding: '26px 30px',
-    width: '390px',
-    boxShadow: '0 20px 50px rgba(0,0,0,0.45)',
-    zIndex: 10
-  };
-
-  const twoFactorGlassCard = {
-    background: 'rgba(10, 10, 16, 0.55)',
-    backdropFilter: 'blur(30px)',
-    WebkitBackdropFilter: 'blur(30px)',
-    border: '1px solid rgba(167, 139, 250, 0.3)',
-    borderRadius: '24px',
-    padding: '26px 26px',
-    width: '360px',
-    boxShadow: '0 20px 50px rgba(0,0,0,0.5), 0 0 30px rgba(124, 58, 237, 0.12)',
-    zIndex: 10
-  };
-
-  const inputStyle = {
-    background: 'rgba(255, 255, 255, 0.05)',
-    border: '1px solid rgba(255, 255, 255, 0.1)',
-    borderRadius: '13px',
-    color: '#fff',
-    padding: '10px 14px',
-    width: '100%',
-    outline: 'none',
-    fontFamily: 'Montserrat',
-    fontSize: '12.5px',
-    fontWeight: 600,
-    boxSizing: 'border-box',
-    transition: 'border-color 0.25s, box-shadow 0.25s',
-  };
-
-  const labelStyle = {
-    display: 'block',
-    color: '#a1a1aa',
-    fontSize: '10px',
-    textTransform: 'uppercase',
-    fontWeight: 800,
-    marginBottom: '6px',
-    letterSpacing: '1.6px',
-  };
-
   const getSubmitButtonIcon = () => {
     if (loginMode === 'register') return 'fa-user-plus';
-    if (loginMode === 'offline') return 'fa-wifi-slash';
+    if (loginMode === 'offline') return 'fa-wifi';
     return 'fa-right-to-bracket';
   };
 
@@ -202,542 +153,274 @@ export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
     return t('login_submit_btn');
   };
 
+  const fieldLabelStyle = {
+    display: 'block',
+    color: 'var(--dv-text-secondary)',
+    fontSize: '12px',
+    fontWeight: 600,
+    marginBottom: '6px',
+  };
+
+  const messageColor =
+    message?.type === 'error'
+      ? 'var(--dv-danger)'
+      : message?.type === 'success'
+      ? 'var(--dv-success)'
+      : 'var(--dv-info)';
+
+  const messageIcon =
+    message?.type === 'error'
+      ? 'fa-circle-xmark'
+      : message?.type === 'success'
+      ? 'fa-circle-check'
+      : 'fa-circle-info';
+
   return (
-    <div className="custom-scrollbar" style={{
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      flex: 1,
-      width: '100%',
-      height: '100%',
-      position: 'relative',
-      overflow: 'hidden',
-      padding: '20px',
-      boxSizing: 'border-box'
-    }}>
-      {/* Background radial glow */}
-      <div style={{
-        position: 'absolute',
-        width: '650px',
-        height: '650px',
-        background: 'radial-gradient(circle, rgba(16,185,129,0.07) 0%, rgba(124,58,237,0.05) 50%, transparent 70%)',
-        filter: 'blur(50px)',
-        zIndex: 1,
-        pointerEvents: 'none'
-      }} />
-
-      {/* Cards container: side-by-side flex layout */}
-      <div style={{
-        display: 'flex',
-        flexDirection: 'row',
+    <div
+      style={{
+        display: 'grid',
+        gridTemplateColumns: '1fr minmax(330px, 400px)',
+        gap: 'clamp(16px, 3vw, 32px)',
         alignItems: 'center',
-        justifyContent: 'center',
-        gap: '24px',
-        zIndex: 10,
-        maxWidth: '100%',
-        flexWrap: 'wrap'
-      }}>
+        width: '100%',
+        height: '100%',
+        padding: 'clamp(16px, 3vw, 32px) clamp(20px, 4vw, 48px)',
+      }}
+    >
+      {/* Левая открытая колонка поверх фона */}
+      <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', height: '100%', padding: '20px 0' }}>
+        <div style={{ marginTop: 'auto', marginBottom: 'auto' }}>
+          <dv-blur-text
+            class="dl-hero-title"
+            text="DivLauncher"
+            by="chars"
+            delay="32"
+            style={{ '--dv-text-h2': '42px', marginBottom: '12px' }}
+          />
+          <p
+            style={{
+              fontSize: '14px',
+              color: 'var(--dv-text-secondary)',
+              maxWidth: '380px',
+              lineHeight: 1.55,
+              margin: '10px 0 0 0',
+            }}
+          >
+            {t('login_title')}
+          </p>
+        </div>
 
-        {/* Main Login Card */}
-        <motion.div
-          initial={{ opacity: 0, scale: 0.9, y: 20 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          transition={{ type: "spring", stiffness: 300, damping: 25 }}
-          style={glassCard}
-        >
-          <div style={{ textAlign: 'center', marginBottom: '16px' }}>
-            <h2 style={{
-              fontFamily: 'Montserrat',
-              fontWeight: 900,
-              fontSize: '26px',
-              letterSpacing: '2px',
-              color: '#fff',
-              textTransform: 'uppercase',
-              margin: '0 0 4px 0',
-              textShadow: '0 5px 15px rgba(0,0,0,0.5)'
-            }}>
-              DIVLAUNCHER
-            </h2>
-            <p style={{
-              fontSize: '11px',
-              color: '#10b981',
-              fontWeight: 800,
-              textTransform: 'uppercase',
-              letterSpacing: '1px',
-              margin: 0
-            }}>
-              {t('login_title')}
-            </p>
+        {onShowUpdatePage && (
+          <div>
+            <DvButton variant="secondary" size="sm" icon="fa-arrows-rotate" onClick={onShowUpdatePage}>
+              {lang === 'ru' ? 'Обновления лаунчера' : 'Launcher Updates'}
+            </DvButton>
           </div>
+        )}
+      </div>
 
-          {/* 2FA Active Badge on Main Card */}
-          {twoFactorRequired && (
-            <motion.div
-              initial={{ opacity: 0, y: -5 }}
-              animate={{ opacity: 1, y: 0 }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                padding: '6px 12px',
-                borderRadius: '11px',
-                background: 'rgba(167, 139, 250, 0.12)',
-                border: '1px solid rgba(167, 139, 250, 0.3)',
-                color: '#c084fc',
-                fontSize: '11px',
-                fontWeight: 800,
-                marginBottom: '14px',
-                letterSpacing: '0.5px'
+      {/* Правая стеклянная панель с фиксированной минимальной высотой (ноль скачков между режимами!) */}
+      <GlassPanel
+        variant="glass"
+        padding="24px"
+        style={{
+          width: '100%',
+          minHeight: '440px',
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'space-between',
+        }}
+      >
+        {!twoFactorRequired ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', flex: 1 }}>
+            <DvSegmented
+              value={loginMode}
+              onChange={(mode) => {
+                setLoginMode(mode);
+                setMessage(null);
+                resetTwoFactor();
               }}
-            >
-              <i className="fa-solid fa-shield-halved" style={{ fontSize: '13px' }} />
-              <span>{t('login_2fa_badge')}</span>
-            </motion.div>
-          )}
+              items={[
+                { id: 'login', label: t('login_btn_tab') },
+                { id: 'register', label: t('login_reg_tab') },
+                { id: 'offline', label: t('login_offline_tab') },
+              ]}
+              style={{ width: '100%', justifyContent: 'space-between' }}
+            />
 
-          {/* Tab Selector */}
-          <div style={{
-            display: 'flex',
-            background: 'rgba(0,0,0,0.3)',
-            padding: '4px',
-            borderRadius: '14px',
-            border: '1px solid rgba(255,255,255,0.06)',
-            marginBottom: '16px',
-            gap: '2px'
-          }}>
-            <button
-              type="button"
-              onClick={() => { setLoginMode('login'); setMessage(null); resetTwoFactor(); }}
-              style={{
-                flex: 1,
-                padding: '10px 2px',
-                borderRadius: '10px',
-                border: 'none',
-                cursor: 'pointer',
-                background: loginMode === 'login' ? 'rgba(16,185,129,0.12)' : 'transparent',
-                color: loginMode === 'login' ? '#34d399' : '#71717a',
-                fontFamily: 'Montserrat',
-                fontWeight: 800,
-                fontSize: '11px',
-                textTransform: 'uppercase',
-                letterSpacing: '0.5px',
-                transition: 'all 0.2s',
-                outline: loginMode === 'login' ? '1px solid rgba(16,185,129,0.2)' : 'none'
-              }}
-            >
-              {t('login_btn_tab')}
-            </button>
-            <button
-              type="button"
-              onClick={() => { setLoginMode('register'); setMessage(null); resetTwoFactor(); }}
-              style={{
-                flex: 1,
-                padding: '10px 2px',
-                borderRadius: '10px',
-                border: 'none',
-                cursor: 'pointer',
-                background: loginMode === 'register' ? 'rgba(16,185,129,0.12)' : 'transparent',
-                color: loginMode === 'register' ? '#34d399' : '#71717a',
-                fontFamily: 'Montserrat',
-                fontWeight: 800,
-                fontSize: '11px',
-                textTransform: 'uppercase',
-                letterSpacing: '0.5px',
-                transition: 'all 0.2s',
-                outline: loginMode === 'register' ? '1px solid rgba(16,185,129,0.2)' : 'none'
-              }}
-            >
-              {t('login_reg_tab')}
-            </button>
-            <button
-              type="button"
-              onClick={() => { setLoginMode('offline'); setMessage(null); resetTwoFactor(); }}
-              style={{
-                flex: 1,
-                padding: '10px 2px',
-                borderRadius: '10px',
-                border: 'none',
-                cursor: 'pointer',
-                background: loginMode === 'offline' ? 'rgba(16,185,129,0.12)' : 'transparent',
-                color: loginMode === 'offline' ? '#34d399' : '#71717a',
-                fontFamily: 'Montserrat',
-                fontWeight: 800,
-                fontSize: '11px',
-                textTransform: 'uppercase',
-                letterSpacing: '0.5px',
-                transition: 'all 0.2s',
-                outline: loginMode === 'offline' ? '1px solid rgba(16,185,129,0.2)' : 'none'
-              }}
-            >
-              {t('login_offline_tab')}
-            </button>
-          </div>
-
-          <form onSubmit={handleAction} style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
-            <div>
-              <label style={labelStyle}>{t('login_username_label')}</label>
-              <motion.input
-                whileFocus={{ borderColor: 'rgba(16,185,129,0.6)', boxShadow: '0 0 10px rgba(16,185,129,0.15)' }}
-                type="text"
-                placeholder={t('login_username_placeholder')}
-                value={username}
-                onChange={e => setUsername(e.target.value)}
-                style={inputStyle}
-                required
-              />
-            </div>
-
-            {(loginMode === 'login' || loginMode === 'register') && (
+            <form onSubmit={handleAction} style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1 }}>
               <div>
-                <label style={labelStyle}>{t('login_password_label')}</label>
-                <motion.input
-                  whileFocus={{ borderColor: 'rgba(16,185,129,0.6)', boxShadow: '0 0 10px rgba(16,185,129,0.15)' }}
-                  type="password"
-                  placeholder={t('login_password_placeholder')}
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  style={inputStyle}
+                <label style={fieldLabelStyle}>{t('login_username_label')}</label>
+                <input
+                  type="text"
+                  placeholder={t('login_username_placeholder')}
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
                   required
                 />
               </div>
-            )}
 
-            {loginMode === 'register' && (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                transition={{ duration: 0.2 }}
-              >
-                <label style={labelStyle}>{t('login_confirm_label')}</label>
-                <motion.input
-                  whileFocus={{ borderColor: 'rgba(16,185,129,0.6)', boxShadow: 'none' }}
-                  type="password"
-                  placeholder={t('login_confirm_placeholder')}
-                  value={confirmPassword}
-                  onChange={e => setConfirmPassword(e.target.value)}
-                  style={inputStyle}
-                  required
-                />
-              </motion.div>
-            )}
-
-            {/* Alert messages for main card when 2FA is NOT active */}
-            <AnimatePresence mode="wait">
-              {message && !twoFactorRequired && (
-                <motion.div
-                  initial={{ opacity: 0, y: -10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -10 }}
-                  style={{
-                    padding: '12px 14px',
-                    borderRadius: '12px',
-                    fontSize: '11px',
-                    lineHeight: '1.5',
-                    fontWeight: 600,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    background: message.type === 'error' ? 'rgba(239,68,68,0.08)' : 'rgba(16,185,129,0.08)',
-                    border: message.type === 'error' ? '1px solid rgba(239,68,68,0.2)' : '1px solid rgba(16,185,129,0.2)',
-                    color: message.type === 'error' ? '#f87171' : '#34d399',
-                  }}
-                >
-                  <i className={`fa-solid ${message.type === 'error' ? 'fa-circle-xmark' : 'fa-circle-check'}`} style={{ fontSize: '14px', flexShrink: 0 }} />
-                  <span>{message.text}</span>
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            <motion.button
-              whileHover={{ boxShadow: '0 0 16px rgba(16,185,129,0.3)' }}
-              whileTap={{ opacity: 0.85 }}
-              disabled={loading}
-              type="submit"
-              style={{
-                background: 'linear-gradient(135deg, #10b981, #059669)',
-                border: 'none',
-                color: '#fff',
-                padding: '14px',
-                borderRadius: '13px',
-                fontSize: '13px',
-                fontWeight: 800,
-                textTransform: 'uppercase',
-                letterSpacing: '1px',
-                cursor: loading ? 'wait' : 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '10px',
-                marginTop: '5px'
-              }}
-            >
-              {loading ? (
-                <>
-                  <motion.i className="fa-solid fa-circle-notch" animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1, ease: 'linear' }} />
-                  {t('login_loading')}
-                </>
-              ) : (
-                <>
-                  <i className={`fa-solid ${getSubmitButtonIcon()}`} />
-                  {getSubmitButtonText()}
-                </>
-              )}
-            </motion.button>
-
-            {loginMode !== 'offline' && (
-              <>
-                <div style={{ display: 'flex', alignItems: 'center', margin: '12px 0 2px 0' }}>
-                  <div style={{ flex: 1, height: '1px', background: 'rgba(255,255,255,0.08)' }} />
-                  <span style={{ fontSize: '10px', color: '#71717a', padding: '0 10px', textTransform: 'uppercase', fontWeight: 800, letterSpacing: '1px' }}>
-                    или
-                  </span>
-                  <div style={{ flex: 1, height: '1px', background: 'rgba(255,255,255,0.08)' }} />
-                </div>
-
-                <motion.button
-                  whileHover={{ background: 'rgba(255,255,255,0.08)' }}
-                  whileTap={{ opacity: 0.85 }}
-                  disabled={loading}
-                  type="button"
-                  onClick={handleGoogleLogin}
-                  style={{
-                    background: 'rgba(255,255,255,0.04)',
-                    border: '1px solid rgba(255, 255, 255, 0.1)',
-                    color: '#fff',
-                    padding: '12px',
-                    borderRadius: '13px',
-                    fontSize: '12px',
-                    fontWeight: 800,
-                    textTransform: 'uppercase',
-                    letterSpacing: '1px',
-                    cursor: loading ? 'wait' : 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '10px',
-                  }}
-                >
-                  <i className="fa-brands fa-google" style={{ color: '#ea4335', fontSize: '14px' }} />
-                  Войти через Google
-                </motion.button>
-              </>
-            )}
-          </form>
-        </motion.div>
-
-        {/* Separate 2FA Glassmorphism Container to the right */}
-        <AnimatePresence>
-          {twoFactorRequired && (
-            <motion.div
-              initial={{ opacity: 0, x: 50, scale: 0.94 }}
-              animate={{ opacity: 1, x: 0, scale: 1 }}
-              exit={{ opacity: 0, x: 50, scale: 0.94 }}
-              transition={{ type: "spring", stiffness: 350, damping: 26 }}
-              style={twoFactorGlassCard}
-            >
-              {/* Header Icon */}
-              <div style={{
-                width: '56px',
-                height: '56px',
-                borderRadius: '18px',
-                background: 'linear-gradient(135deg, rgba(167,139,250,0.18), rgba(124,58,237,0.12))',
-                border: '1px solid rgba(167, 139, 250, 0.35)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                margin: '0 auto 16px auto',
-                boxShadow: '0 0 24px rgba(167, 139, 250, 0.2)'
-              }}>
-                <i className="fa-solid fa-shield-halved" style={{ fontSize: '24px', color: '#c084fc' }} />
-              </div>
-
-              <h3 style={{
-                fontFamily: 'Montserrat',
-                fontWeight: 900,
-                fontSize: '18px',
-                letterSpacing: '1.5px',
-                color: '#fff',
-                textTransform: 'uppercase',
-                textAlign: 'center',
-                margin: '0 0 8px 0',
-                textShadow: '0 4px 12px rgba(0,0,0,0.4)'
-              }}>
-                {t('login_2fa_title')}
-              </h3>
-
-              <p style={{
-                fontSize: '11px',
-                color: '#a1a1aa',
-                fontWeight: 600,
-                textAlign: 'center',
-                margin: '0 0 22px 0',
-                lineHeight: '1.4'
-              }}>
-                {t('login_2fa_subtitle')}
-              </p>
-
-              <form onSubmit={handleAction} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {(loginMode === 'login' || loginMode === 'register') && (
                 <div>
-                  <label style={{ ...labelStyle, color: '#c084fc' }}>
-                    {t('login_2fa_label')}
-                  </label>
-                  <motion.input
-                    autoFocus
-                    whileFocus={{
-                      borderColor: 'rgba(192, 132, 252, 0.75)',
-                      boxShadow: '0 0 16px rgba(167, 139, 250, 0.3)'
-                    }}
-                    type="text"
-                    maxLength={9}
-                    placeholder={t('login_2fa_placeholder')}
-                    value={twoFactorCode}
-                    onChange={e => setTwoFactorCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 9))}
-                    style={{
-                      ...inputStyle,
-                      borderColor: 'rgba(167, 139, 250, 0.35)',
-                      textAlign: 'center',
-                      fontSize: '20px',
-                      fontWeight: 900,
-                      letterSpacing: '5px',
-                      color: '#fff',
-                      background: 'rgba(255, 255, 255, 0.04)',
-                      padding: '14px 16px'
-                    }}
+                  <label style={fieldLabelStyle}>{t('login_password_label')}</label>
+                  <input
+                    type="password"
+                    placeholder={t('login_password_placeholder')}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
                     required
                   />
                 </div>
+              )}
 
-                {/* 2FA specific message/alert */}
-                <AnimatePresence mode="wait">
-                  {message && (
-                    <motion.div
-                      initial={{ opacity: 0, y: -8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -8 }}
-                      style={{
-                        padding: '10px 14px',
-                        borderRadius: '12px',
-                        fontSize: '11px',
-                        lineHeight: '1.4',
-                        fontWeight: 600,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        background: message.type === 'error' ? 'rgba(239,68,68,0.1)' : 'rgba(167,139,250,0.12)',
-                        border: message.type === 'error' ? '1px solid rgba(239,68,68,0.25)' : '1px solid rgba(167,139,250,0.3)',
-                        color: message.type === 'error' ? '#f87171' : '#c084fc',
-                      }}
-                    >
-                      <i className={`fa-solid ${message.type === 'error' ? 'fa-circle-xmark' : 'fa-info-circle'}`} style={{ fontSize: '13px', flexShrink: 0 }} />
-                      <span>{message.text}</span>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+              {loginMode === 'register' && (
+                <div>
+                  <label style={fieldLabelStyle}>{t('login_confirm_label')}</label>
+                  <input
+                    type="password"
+                    placeholder={t('login_confirm_placeholder')}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    required
+                  />
+                </div>
+              )}
 
-                {/* Submit 2FA Code Button */}
-                <motion.button
-                  whileHover={{ opacity: 0.9, boxShadow: '0 0 20px rgba(139,92,246,0.4)' }}
-                  whileTap={{ opacity: 0.85 }}
-                  disabled={loading}
-                  type="submit"
+              {message && (
+                <div
+                  className="dl-glass-subtle"
                   style={{
-                    background: 'linear-gradient(135deg, #8b5cf6, #6d28d9)',
-                    border: '1px solid rgba(192, 132, 252, 0.4)',
-                    color: '#fff',
-                    padding: '14px',
-                    borderRadius: '13px',
-                    fontSize: '13px',
-                    fontWeight: 800,
-                    textTransform: 'uppercase',
-                    letterSpacing: '1px',
-                    cursor: loading ? 'wait' : 'pointer',
+                    padding: '10px 12px',
                     display: 'flex',
                     alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '10px',
-                    marginTop: '4px'
+                    gap: '8px',
+                    fontSize: '12px',
+                    color: messageColor,
+                    lineHeight: 1.4,
                   }}
                 >
-                  {loading ? (
-                    <>
-                      <motion.i className="fa-solid fa-circle-notch" animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1, ease: 'linear' }} />
-                      {t('login_loading')}
-                    </>
-                  ) : (
-                    <>
-                      <i className="fa-solid fa-shield-check" style={{ fontSize: '14px' }} />
-                      {t('login_2fa_confirm_btn')}
-                    </>
-                  )}
-                </motion.button>
+                  <i className={`fa-solid ${messageIcon}`} style={{ fontSize: '13px', flexShrink: 0 }} />
+                  <span>{message.text}</span>
+                </div>
+              )}
 
-                {/* Cancel / Back Button */}
-                <motion.button
-                  whileHover={{ background: 'rgba(255, 255, 255, 0.08)' }}
-                  whileTap={{ opacity: 0.85 }}
-                  disabled={loading}
+              <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '6px' }}>
+                <dv-magnetic strength="0.18" style={{ display: 'block', width: '100%' }}>
+                  <DvButton
+                    type="submit"
+                    variant="primary"
+                    size="lg"
+                    full
+                    loading={loading}
+                    icon={getSubmitButtonIcon()}
+                  >
+                    {loading ? t('login_loading') : getSubmitButtonText()}
+                  </DvButton>
+                </dv-magnetic>
+
+                {loginMode !== 'offline' && (
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <Divider spacing={0} style={{ flex: 1 }} />
+                      <span style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)' }}>
+                        {lang === 'ru' ? 'или' : 'or'}
+                      </span>
+                      <Divider spacing={0} style={{ flex: 1 }} />
+                    </div>
+
+                    <DvButton
+                      type="button"
+                      variant="secondary"
+                      full
+                      disabled={loading}
+                      icon="fa-brands fa-google"
+                      onClick={handleGoogleLogin}
+                    >
+                      {lang === 'ru' ? 'Войти через Google' : 'Continue with Google'}
+                    </DvButton>
+                  </>
+                )}
+              </div>
+            </form>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', flex: 1 }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--dl-accent)', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>
+                <i className="fa-solid fa-shield-halved" />
+                <span>{t('login_2fa_badge')}</span>
+              </div>
+              <h2 className="dl-display" style={{ fontSize: '20px', margin: '0 0 6px 0', color: 'var(--dv-text-primary)' }}>
+                {t('login_2fa_title')}
+              </h2>
+              <p style={{ fontSize: '12.5px', color: 'var(--dv-text-secondary)', margin: 0, lineHeight: 1.45 }}>
+                {t('login_2fa_subtitle')}
+              </p>
+            </div>
+
+            <form onSubmit={handleAction} style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1 }}>
+              <div>
+                <label style={fieldLabelStyle}>{t('login_2fa_label')}</label>
+                <input
+                  autoFocus
+                  type="text"
+                  maxLength={9}
+                  placeholder={t('login_2fa_placeholder')}
+                  value={twoFactorCode}
+                  onChange={(e) =>
+                    setTwoFactorCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 9))
+                  }
+                  className="dl-mono"
+                  style={{
+                    textAlign: 'center',
+                    fontSize: '20px',
+                    fontWeight: 700,
+                    letterSpacing: '0.2em',
+                    padding: '12px',
+                  }}
+                  required
+                />
+              </div>
+
+              {message && (
+                <div
+                  className="dl-glass-subtle"
+                  style={{
+                    padding: '10px 12px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    fontSize: '12px',
+                    color: messageColor,
+                  }}
+                >
+                  <i className={`fa-solid ${messageIcon}`} style={{ fontSize: '13px', flexShrink: 0 }} />
+                  <span>{message.text}</span>
+                </div>
+              )}
+
+              <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <DvButton type="submit" variant="primary" size="lg" full loading={loading} icon="fa-check">
+                  {loading ? t('login_loading') : t('login_2fa_confirm_btn')}
+                </DvButton>
+                <DvButton
                   type="button"
+                  variant="ghost"
+                  full
+                  disabled={loading}
+                  icon="fa-arrow-left"
                   onClick={() => {
                     resetTwoFactor();
                     setMessage(null);
                   }}
-                  style={{
-                    background: 'rgba(255, 255, 255, 0.03)',
-                    border: '1px solid rgba(255, 255, 255, 0.1)',
-                    color: '#a1a1aa',
-                    padding: '11px',
-                    borderRadius: '13px',
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.8px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '8px',
-                    transition: 'all 0.2s'
-                  }}
                 >
-                  <i className="fa-solid fa-arrow-left" style={{ fontSize: '11px' }} />
                   {t('login_2fa_back_btn')}
-                </motion.button>
-              </form>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-
-      {/* Кнопка обновления — левый нижний угол */}
-      {onShowUpdatePage && (
-        <motion.button
-          whileHover={{ opacity: 0.9, }}
-          whileTap={{ opacity: 0.85 }}
-          onClick={onShowUpdatePage}
-          title="Обновления лаунчера"
-          style={{
-            position: 'absolute',
-            bottom: '24px',
-            left: '24px',
-            background: 'none',
-            border: 'none',
-            color: 'rgba(255,255,255,0.5)',
-            padding: '10px 14px',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            fontSize: '12px',
-            fontWeight: 700,
-            fontFamily: 'Montserrat',
-            transition: 'all 0.2s',
-            zIndex: 10
-          }}
-        >
-          <i className="fa-solid fa-arrows-rotate" style={{ fontSize: '13px' }} />
-        </motion.button>
-      )}
+                </DvButton>
+              </div>
+            </form>
+          </div>
+        )}
+      </GlassPanel>
     </div>
   );
 }

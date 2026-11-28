@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from '../utils/i18n';
 import { getAvatarUrl } from '../utils/pathUtils';
+import { GlassPanel, DvButton, DvIconButton, DvSearchInput } from '../components/dv';
 
 const AUTH_SERVER = 'https://mcauth.diverlin.ru';
 
@@ -9,27 +10,36 @@ async function apiRequest(method, path, body, token) {
     method,
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${token}`
+      'Authorization': `Bearer ${token}`,
     },
-    body: body ? JSON.stringify(body) : undefined
+    body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) throw new Error(`API error: ${res.status}`);
   return res.json();
 }
 
-function Avatar({ user, size = 36 }) {
+function Avatar({ user, size = 34 }) {
   const rawSrc = user?.avatar_url || null;
   const src = rawSrc ? getAvatarUrl(rawSrc) : null;
   const initials = (user?.username || '?').slice(0, 2).toUpperCase();
   return (
-    <div style={{
-      width: size, height: size, borderRadius: '50%',
-      background: src ? 'transparent' : 'linear-gradient(135deg, #a855f7, #3b82f6)',
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      flexShrink: 0, overflow: 'hidden',
-      fontSize: size * 0.35, fontWeight: 800, color: '#fff',
-      fontFamily: 'Montserrat', border: '1px solid rgba(255,255,255,0.15)'
-    }}>
+    <div
+      style={{
+        width: size,
+        height: size,
+        borderRadius: 'var(--dv-radius-md)',
+        background: 'var(--dl-glass-elevated)',
+        border: '1px solid var(--dl-border-strong)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+        overflow: 'hidden',
+        fontSize: Math.round(size * 0.34),
+        fontWeight: 700,
+        color: 'var(--dv-text-primary)',
+      }}
+    >
       {src ? <img src={src} alt={user.username || 'User'} style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : initials}
     </div>
   );
@@ -57,16 +67,14 @@ export default function ChatPage({ profile }) {
   const [loading, setLoading] = useState(true);
   const [sendingMsg, setSendingMsg] = useState(false);
 
-  // Inline view modes: 'chat' | 'new-chat' | 'create-group' | 'group-members'
-  const [rightView, setRightView] = useState('chat');
+  const [rightView, setRightView] = useState('chat'); // 'chat' | 'new-chat' | 'create-group' | 'group-members'
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
-  // Search & Group Form State
   const [allUsers, setAllUsers] = useState([]);
   const [searchUser, setSearchUser] = useState('');
   const [groupName, setGroupName] = useState('');
   const [selectedGroupUsers, setSelectedGroupUsers] = useState([]);
 
-  // Group Members List
   const [groupMembers, setGroupMembers] = useState([]);
   const [membersLoading, setMembersLoading] = useState(false);
 
@@ -75,14 +83,12 @@ export default function ChatPage({ profile }) {
 
   const activeConv = conversations.find(c => c.id === activeConvId);
 
-  // Token initialization
   useEffect(() => {
     if (window.electronAPI?.getWebToken) {
       window.electronAPI.getWebToken().then(t => setToken(t || ''));
     }
   }, []);
 
-  // Load conversations
   const loadConversations = useCallback(async () => {
     if (!token) return;
     try {
@@ -94,7 +100,6 @@ export default function ChatPage({ profile }) {
 
   useEffect(() => { if (token) loadConversations(); }, [token, loadConversations]);
 
-  // Load users for search
   useEffect(() => {
     if (!token) return;
     apiRequest('GET', '/api/chat/users', null, token)
@@ -106,13 +111,11 @@ export default function ChatPage({ profile }) {
       });
   }, [token]);
 
-  // SSE real-time events
   useEffect(() => {
     if (!token) return;
     const url = `${AUTH_SERVER}/api/chat/events?token=${encodeURIComponent(token)}`;
     const es = new EventSource(url);
     sseRef.current = es;
-
     es.onmessage = (ev) => {
       try {
         const payload = JSON.parse(ev.data);
@@ -133,8 +136,8 @@ export default function ChatPage({ profile }) {
     return () => es.close();
   }, [token, activeConvId]);
 
-  // Load messages on conversation change
   useEffect(() => {
+    setConfirmDelete(false);
     if (!activeConvId || !token) return;
     apiRequest('GET', `/api/chat/messages/${activeConvId}`, null, token)
       .then(data => {
@@ -155,10 +158,7 @@ export default function ChatPage({ profile }) {
     setInputText('');
     try {
       const msg = await apiRequest('POST', '/api/chat/messages', { conversation_id: activeConvId, content }, token);
-      setMessages(prev => {
-        if (prev.find(m => m.id === msg.id)) return prev;
-        return [...prev, msg];
-      });
+      setMessages(prev => prev.find(m => m.id === msg.id) ? prev : [...prev, msg]);
       setTimeout(scrollToBottom, 50);
     } catch (e) { setInputText(content); }
     setSendingMsg(false);
@@ -179,7 +179,7 @@ export default function ChatPage({ profile }) {
     try {
       const res = await apiRequest('POST', '/api/chat/conversations/group', {
         name: groupName,
-        member_ids: selectedGroupUsers
+        member_ids: selectedGroupUsers,
       }, token);
       setGroupName('');
       setSelectedGroupUsers([]);
@@ -191,13 +191,12 @@ export default function ChatPage({ profile }) {
 
   const handleDeleteConversation = async () => {
     if (!activeConvId || !token) return;
-    const confirmText = isRu ? 'Вы уверены, что хотите удалить этот чат?' : 'Are you sure you want to delete this chat?';
-    if (!window.confirm(confirmText)) return;
     try {
       await apiRequest('DELETE', `/api/chat/conversations/${activeConvId}`, null, token);
       setActiveConvId(null);
       setMessages([]);
       setRightView('chat');
+      setConfirmDelete(false);
       await loadConversations();
     } catch (e) { console.error('Delete chat error:', e); }
   };
@@ -232,375 +231,283 @@ export default function ChatPage({ profile }) {
     return conv.name || (isRu ? 'Группа' : 'Group');
   };
 
-  const panelStyle = {
-    background: 'rgba(15, 15, 23, 0.65)',
-    backdropFilter: 'blur(25px)',
-    border: '1px solid rgba(255, 255, 255, 0.08)',
-    borderRadius: '24px',
-    boxShadow: '0 8px 32px rgba(0, 0, 0, 0.45)',
-    padding: '20px',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '14px'
-  };
-
   return (
-    <div style={{
-      display: 'flex', height: '100%', width: '100%', overflow: 'hidden',
-      padding: '20px', gap: '16px', boxSizing: 'border-box'
-    }}>
-
-      {/* ── Левая панель: список диалогов (Элегантный стеклянный стиль) ── */}
-      <div style={{ ...panelStyle, width: '300px', flexShrink: 0 }}>
+    <div style={{ height: '100%', minHeight: 0, width: '100%' }} className="tab-enter dl-chat-grid">
+      {/* Левая колонка: список диалогов */}
+      <GlassPanel variant="glass" padding="14px" style={{ display: 'flex', flexDirection: 'column', gap: '12px', minHeight: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <h2 style={{ color: '#fff', fontWeight: 900, fontSize: '18px', margin: 0, fontFamily: 'Montserrat', letterSpacing: '0.5px' }}>
-            {isRu ? 'Сообщения' : 'Messages'}
+          <h2 className="dl-display" style={{ fontSize: '18px', margin: 0, color: 'var(--dv-text-primary)' }}>
+            {isRu ? 'Чат' : 'Chat'}
           </h2>
           <div style={{ display: 'flex', gap: '6px' }}>
-            <button
-              onClick={() => setRightView('new-chat')}
-              title={isRu ? 'Новое сообщение' : 'New Message'}
-              style={{
-                width: '32px', height: '32px', borderRadius: '10px',
-                background: rightView === 'new-chat' ? 'rgba(16,185,129,0.35)' : 'rgba(16,185,129,0.12)',
-                border: '1px solid rgba(16,185,129,0.25)',
-                color: '#10b981', cursor: 'pointer', fontSize: '13px',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                transition: 'all 0.2s'
-              }}
-              onMouseEnter={e => e.currentTarget.style.background = 'rgba(16,185,129,0.28)'}
-              onMouseLeave={e => e.currentTarget.style.background = rightView === 'new-chat' ? 'rgba(16,185,129,0.35)' : 'rgba(16,185,129,0.12)'}
-            >
-              <i className="fa-solid fa-plus" />
-            </button>
-            <button
-              onClick={() => setRightView('create-group')}
-              title={isRu ? 'Создать группу' : 'Create Group'}
-              style={{
-                width: '32px', height: '32px', borderRadius: '10px',
-                background: rightView === 'create-group' ? 'rgba(168,85,247,0.35)' : 'rgba(168,85,247,0.12)',
-                border: '1px solid rgba(168,85,247,0.25)',
-                color: '#a855f7', cursor: 'pointer', fontSize: '13px',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                transition: 'all 0.2s'
-              }}
-              onMouseEnter={e => e.currentTarget.style.background = 'rgba(168,85,247,0.28)'}
-              onMouseLeave={e => e.currentTarget.style.background = rightView === 'create-group' ? 'rgba(168,85,247,0.35)' : 'rgba(168,85,247,0.12)'}
-            >
-              <i className="fa-solid fa-users" />
-            </button>
+            <DvIconButton icon="fa-plus" label={isRu ? 'Новое сообщение' : 'New Message'} variant="secondary" active={rightView === 'new-chat'} size={30} onClick={() => setRightView('new-chat')} />
+            <DvIconButton icon="fa-users" label={isRu ? 'Создать группу' : 'Create Group'} variant="secondary" active={rightView === 'create-group'} size={30} onClick={() => setRightView('create-group')} />
           </div>
         </div>
 
-        <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px' }}>
           {loading ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#71717a', padding: '20px 0' }}>
-              <i className="fa-solid fa-spinner fa-spin" />
-              <span style={{ fontSize: '13px', fontWeight: 600 }}>{isRu ? 'Загрузка...' : 'Loading...'}</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--dv-text-muted)', padding: '16px 4px', fontSize: '12.5px' }}>
+              <i className="fa-solid fa-circle-notch fa-spin" />
+              <span>{isRu ? 'Загрузка...' : 'Loading...'}</span>
             </div>
           ) : conversations.length === 0 ? (
-            <div style={{ color: '#71717a', fontSize: '13px', fontWeight: 600, textAlign: 'center', padding: '30px 0' }}>
+            <div style={{ color: 'var(--dv-text-muted)', fontSize: '12.5px', textAlign: 'center', padding: '24px 8px' }}>
               {isRu ? 'Нет диалогов. Нажмите + чтобы начать.' : 'No conversations. Click + to start.'}
             </div>
           ) : conversations.map(conv => {
             const isActive = activeConvId === conv.id && rightView === 'chat';
             return (
-              <div key={conv.id}
+              <button
+                key={conv.id}
+                type="button"
                 onClick={() => { setActiveConvId(conv.id); setRightView('chat'); }}
                 style={{
-                  background: isActive ? 'rgba(59,130,246,0.18)' : 'rgba(255,255,255,0.03)',
-                  border: isActive ? '1px solid rgba(59,130,246,0.4)' : '1px solid rgba(255,255,255,0.05)',
-                  borderRadius: '14px', padding: '10px 12px', cursor: 'pointer', textAlign: 'left',
-                  display: 'flex', alignItems: 'center', gap: '12px', transition: 'all 0.2s'
+                  width: '100%',
+                  background: isActive ? 'var(--dl-accent-soft)' : 'transparent',
+                  border: isActive ? '1px solid var(--dl-accent-border)' : '1px solid transparent',
+                  borderRadius: 'var(--dv-radius-md)',
+                  padding: '9px 10px',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
                 }}
-                onMouseEnter={e => { if (!isActive) e.currentTarget.style.background = 'rgba(255,255,255,0.07)'; }}
-                onMouseLeave={e => { if (!isActive) e.currentTarget.style.background = 'rgba(255,255,255,0.03)'; }}
               >
-                {conv.type === 'direct'
-                  ? <Avatar user={conv.other} size={38} />
-                  : <div style={{ width: 38, height: 38, borderRadius: '50%', background: 'linear-gradient(135deg,#a855f7,#7c3aed)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, border: '1px solid rgba(255,255,255,0.2)' }}>
-                      <i className="fa-solid fa-users" style={{ color: '#fff', fontSize: '15px' }} />
-                    </div>
-                }
+                {conv.type === 'direct' ? (
+                  <Avatar user={conv.other} size={34} />
+                ) : (
+                  <div style={{ width: 34, height: 34, borderRadius: 'var(--dv-radius-md)', background: 'var(--dl-glass-elevated)', border: '1px solid var(--dl-border-strong)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, color: 'var(--dv-text-primary)', fontSize: '13px' }}>
+                    <i className="fa-solid fa-users" />
+                  </div>
+                )}
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <p style={{ color: '#fff', fontSize: '13px', fontWeight: 700, margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'Montserrat' }}>
+                  <div style={{ color: 'var(--dv-text-primary)', fontSize: '13px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {convTitle(conv)}
-                  </p>
+                  </div>
                   {conv.last_message && (
-                    <p style={{ color: '#a1a1aa', fontSize: '11px', fontWeight: 600, margin: '2px 0 0 0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <div style={{ color: 'var(--dv-text-muted)', fontSize: '11.5px', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {conv.last_message}
-                    </p>
+                    </div>
                   )}
                 </div>
                 {conv.last_message_at && (
-                  <span style={{ color: '#71717a', fontSize: '10px', fontWeight: 700, flexShrink: 0 }}>{formatTime(conv.last_message_at)}</span>
+                  <span className="dl-mono" style={{ color: 'var(--dv-text-muted)', fontSize: '10.5px', flexShrink: 0 }}>
+                    {formatTime(conv.last_message_at)}
+                  </span>
                 )}
-              </div>
+              </button>
             );
           })}
         </div>
-      </div>
+      </GlassPanel>
 
-      {/* ── Правая панель: Содержимое ── */}
-      <div style={{ ...panelStyle, flex: 1, minWidth: 0 }}>
-
-        {/* РЕЖИМ: Новый личный диалог */}
+      {/* Правая колонка: диалог или встроенные экраны создания */}
+      <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', flexDirection: 'column', gap: '12px', minHeight: 0, minWidth: 0 }}>
         {rightView === 'new-chat' && (
-          <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: '14px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '12px' }}>
-              <button onClick={() => setRightView('chat')} style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.1)', color: '#fff', borderRadius: '10px', padding: '6px 12px', cursor: 'pointer', fontSize: '12px', fontWeight: 700, fontFamily: 'Montserrat', display: 'flex', alignItems: 'center', gap: '6px', transition: 'all 0.2s' }}>
-                <i className="fa-solid fa-arrow-left" /> {isRu ? 'Назад' : 'Back'}
-              </button>
-              <h3 style={{ color: '#fff', fontWeight: 900, fontSize: '16px', margin: 0, fontFamily: 'Montserrat' }}>
-                {isRu ? 'Начать личный диалог' : 'Start Direct Chat'}
-              </h3>
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: '10px', borderBottom: '1px solid var(--dl-border)' }}>
+              <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
+                {isRu ? 'Новый личный диалог' : 'Start Direct Chat'}
+              </span>
+              <DvButton variant="ghost" size="sm" icon="fa-arrow-left" onClick={() => setRightView('chat')}>
+                {isRu ? 'Назад' : 'Back'}
+              </DvButton>
             </div>
-
-            <input
-              value={searchUser}
-              onChange={e => setSearchUser(e.target.value)}
-              placeholder={isRu ? 'Поиск игрока по имени...' : 'Search user by name...'}
-              style={{ background: 'rgba(0, 0, 0, 0.3)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '14px', padding: '12px 16px', color: '#fff', fontSize: '13px', outline: 'none' }}
-            />
-
-            <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <DvSearchInput value={searchUser} onChange={setSearchUser} placeholder={isRu ? 'Поиск игрока...' : 'Search user...'} width="100%" />
+            <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
               {filteredUsers.map(u => (
-                <div key={u.id}
+                <button
+                  key={u.id}
+                  type="button"
                   onClick={() => startDirectChat(u.id)}
-                  style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: '14px', padding: '12px 16px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '14px', transition: 'all 0.2s' }}
-                  onMouseEnter={e => e.currentTarget.style.background = 'rgba(255,255,255,0.08)'}
-                  onMouseLeave={e => e.currentTarget.style.background = 'rgba(255,255,255,0.03)'}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    padding: '9px 8px',
+                    background: 'transparent',
+                    border: 'none',
+                    borderBottom: '1px solid var(--dl-border)',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
                 >
-                  <Avatar user={u} size={40} />
+                  <Avatar user={u} size={34} />
                   <div>
-                    <p style={{ color: '#fff', fontSize: '14px', fontWeight: 800, margin: 0, fontFamily: 'Montserrat' }}>{u.username}</p>
-                    <p style={{ color: u.current_activity === 'offline' ? '#71717a' : '#10b981', fontSize: '11px', fontWeight: 700, margin: '2px 0 0 0' }}>
-                      {u.current_activity === 'offline' ? (isRu ? '● Офлайн' : '● Offline') : (isRu ? '● Онлайн' : '● Online')}
-                    </p>
+                    <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--dv-text-primary)' }}>{u.username}</div>
+                    <div style={{ fontSize: '11px', color: u.current_activity === 'offline' ? 'var(--dv-text-muted)' : 'var(--dv-success)' }}>
+                      {u.current_activity === 'offline' ? (isRu ? 'Офлайн' : 'Offline') : (isRu ? 'В сети' : 'Online')}
+                    </div>
                   </div>
-                </div>
+                </button>
               ))}
             </div>
-          </div>
+          </>
         )}
 
-        {/* РЕЖИМ: Создание группового чата */}
         {rightView === 'create-group' && (
-          <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: '14px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '12px' }}>
-              <button onClick={() => setRightView('chat')} style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.1)', color: '#fff', borderRadius: '10px', padding: '6px 12px', cursor: 'pointer', fontSize: '12px', fontWeight: 700, fontFamily: 'Montserrat', display: 'flex', alignItems: 'center', gap: '6px', transition: 'all 0.2s' }}>
-                <i className="fa-solid fa-arrow-left" /> {isRu ? 'Назад' : 'Back'}
-              </button>
-              <h3 style={{ color: '#fff', fontWeight: 900, fontSize: '16px', margin: 0, fontFamily: 'Montserrat' }}>
-                {isRu ? 'Создание группы' : 'Create Group'}
-              </h3>
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: '10px', borderBottom: '1px solid var(--dl-border)' }}>
+              <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
+                {isRu ? 'Новая группа' : 'Create Group'}
+              </span>
+              <DvButton variant="ghost" size="sm" icon="fa-arrow-left" onClick={() => setRightView('chat')}>
+                {isRu ? 'Назад' : 'Back'}
+              </DvButton>
             </div>
-
-            <input
-              value={groupName}
-              onChange={e => setGroupName(e.target.value)}
-              placeholder={isRu ? 'Название группы...' : 'Group name...'}
-              style={{ background: 'rgba(0, 0, 0, 0.3)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '14px', padding: '12px 16px', color: '#fff', fontSize: '13px', outline: 'none' }}
-            />
-
-            <p style={{ color: '#a1a1aa', fontSize: '12px', fontWeight: 700, margin: 0, fontFamily: 'Montserrat' }}>
-              {isRu ? 'Выберите участников группы:' : 'Select group members:'}
-            </p>
-
-            <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <input value={groupName} onChange={e => setGroupName(e.target.value)} placeholder={isRu ? 'Название группы...' : 'Group name...'} />
+            <div style={{ fontSize: '12px', color: 'var(--dv-text-secondary)' }}>
+              {isRu ? 'Участники:' : 'Select members:'}
+            </div>
+            <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px' }}>
               {(Array.isArray(allUsers) ? allUsers : []).filter(u => u.id !== profile?.id).map(u => {
                 const selected = selectedGroupUsers.includes(u.id);
                 return (
-                  <div key={u.id}
+                  <button
+                    key={u.id}
+                    type="button"
                     onClick={() => setSelectedGroupUsers(prev => selected ? prev.filter(id => id !== u.id) : [...prev, u.id])}
                     style={{
-                      background: selected ? 'rgba(168,85,247,0.2)' : 'rgba(255,255,255,0.03)',
-                      border: selected ? '1px solid rgba(168,85,247,0.4)' : '1px solid rgba(255,255,255,0.06)',
-                      borderRadius: '14px', padding: '10px 14px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', transition: 'all 0.2s'
-                    }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                      <Avatar user={u} size={36} />
-                      <span style={{ color: '#fff', fontSize: '13px', fontWeight: 700 }}>{u.username}</span>
+                      width: '100%',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '8px 10px',
+                      borderRadius: 'var(--dv-radius-md)',
+                      background: selected ? 'var(--dl-accent-soft)' : 'transparent',
+                      border: selected ? '1px solid var(--dl-accent-border)' : '1px solid transparent',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <Avatar user={u} size={32} />
+                      <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--dv-text-primary)' }}>{u.username}</span>
                     </div>
-                    {selected && <i className="fa-solid fa-check" style={{ color: '#a855f7', fontSize: '14px' }} />}
-                  </div>
+                    {selected && <i className="fa-solid fa-check" style={{ color: 'var(--dl-accent)', fontSize: '13px' }} />}
+                  </button>
                 );
               })}
             </div>
-
-            <button
-              onClick={createGroup} disabled={!groupName.trim() || selectedGroupUsers.length === 0}
-              style={{
-                background: 'linear-gradient(135deg,#a855f7,#7c3aed)', border: 'none', color: '#fff',
-                borderRadius: '14px', padding: '14px', fontWeight: 800, fontSize: '13px', cursor: 'pointer',
-                fontFamily: 'Montserrat', opacity: (!groupName.trim() || selectedGroupUsers.length === 0) ? 0.5 : 1, transition: 'all 0.2s'
-              }}>
+            <DvButton variant="primary" full disabled={!groupName.trim() || selectedGroupUsers.length === 0} onClick={createGroup}>
               {isRu ? 'Создать группу' : 'Create Group'}
-            </button>
-          </div>
+            </DvButton>
+          </>
         )}
 
-        {/* РЕЖИМ: Просмотр и управление участниками группы */}
         {rightView === 'group-members' && (
-          <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: '14px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '12px' }}>
-              <button onClick={() => setRightView('chat')} style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.1)', color: '#fff', borderRadius: '10px', padding: '6px 12px', cursor: 'pointer', fontSize: '12px', fontWeight: 700, fontFamily: 'Montserrat', display: 'flex', alignItems: 'center', gap: '6px', transition: 'all 0.2s' }}>
-                <i className="fa-solid fa-arrow-left" /> {isRu ? 'Назад к чату' : 'Back to chat'}
-              </button>
-              <h3 style={{ color: '#fff', fontWeight: 900, fontSize: '16px', margin: 0, fontFamily: 'Montserrat' }}>
-                {isRu ? 'Участники группы' : 'Group Members'} ({convTitle(activeConv)})
-              </h3>
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: '10px', borderBottom: '1px solid var(--dl-border)' }}>
+              <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
+                {isRu ? 'Участники' : 'Members'}: {convTitle(activeConv)}
+              </span>
+              <DvButton variant="ghost" size="sm" icon="fa-arrow-left" onClick={() => setRightView('chat')}>
+                {isRu ? 'К чату' : 'Back to chat'}
+              </DvButton>
             </div>
-
             {membersLoading ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#71717a', padding: '20px 0' }}>
-                <i className="fa-solid fa-spinner fa-spin" />
-                <span>{isRu ? 'Загрузка участников...' : 'Loading members...'}</span>
-              </div>
+              <div style={{ color: 'var(--dv-text-muted)', fontSize: '13px' }}>{isRu ? 'Загрузка...' : 'Loading...'}</div>
             ) : (
-              <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
                 {groupMembers.map(member => {
                   const isCreator = activeConv?.created_by === member.id;
                   const canKick = (activeConv?.created_by === profile?.id) && (member.id !== profile?.id);
                   return (
-                    <div key={member.id} style={{
-                      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                      background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.06)',
-                      borderRadius: '14px', padding: '12px 14px'
-                    }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                        <Avatar user={member} size={38} />
+                    <div key={member.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '9px 6px', borderBottom: '1px solid var(--dl-border)' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                        <Avatar user={member} size={34} />
                         <div>
-                          <p style={{ color: '#fff', fontWeight: 700, fontSize: '13px', margin: 0 }}>
-                            {member.username} {isCreator && <span style={{ color: '#f59e0b', fontSize: '10px', fontWeight: 800 }}>({isRu ? 'Создатель' : 'Creator'})</span>}
-                          </p>
-                          <p style={{ color: member.current_activity === 'offline' ? '#71717a' : '#10b981', fontSize: '11px', fontWeight: 600, margin: '2px 0 0 0' }}>
-                            {member.current_activity === 'offline' ? (isRu ? '● Офлайн' : '● Offline') : (isRu ? '● Онлайн' : '● Online')}
-                          </p>
+                          <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--dv-text-primary)' }}>
+                            {member.username} {isCreator && <span style={{ color: 'var(--dv-warning)', fontSize: '11px' }}>({isRu ? 'Создатель' : 'Creator'})</span>}
+                          </div>
+                          <div style={{ fontSize: '11px', color: member.current_activity === 'offline' ? 'var(--dv-text-muted)' : 'var(--dv-success)' }}>
+                            {member.current_activity === 'offline' ? (isRu ? 'Офлайн' : 'Offline') : (isRu ? 'В сети' : 'Online')}
+                          </div>
                         </div>
                       </div>
                       {canKick && (
-                        <button
-                          onClick={() => handleKickMember(member.id)}
-                          title={isRu ? 'Исключить из группы' : 'Kick from Group'}
-                          style={{
-                            background: 'rgba(239,68,68,0.15)', border: '1px solid rgba(239,68,68,0.3)',
-                            color: '#f87171', borderRadius: '8px', padding: '6px 12px',
-                            cursor: 'pointer', fontSize: '11px', fontWeight: 700, fontFamily: 'Montserrat',
-                            transition: 'all 0.2s'
-                          }}
-                          onMouseEnter={e => e.currentTarget.style.background = 'rgba(239,68,68,0.3)'}
-                          onMouseLeave={e => e.currentTarget.style.background = 'rgba(239,68,68,0.15)'}
-                        >
+                        <DvButton variant="danger" size="sm" onClick={() => handleKickMember(member.id)}>
                           {isRu ? 'Исключить' : 'Kick'}
-                        </button>
+                        </DvButton>
                       )}
                     </div>
                   );
                 })}
               </div>
             )}
-          </div>
+          </>
         )}
 
-        {/* РЕЖИМ: Обычная переписка */}
         {rightView === 'chat' && (
           activeConv ? (
             <>
-              {/* Header диалога */}
-              <div style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                paddingBottom: '12px', borderBottom: '1px solid rgba(255,255,255,0.08)', flexShrink: 0
-              }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  {activeConv.type === 'direct'
-                    ? <Avatar user={activeConv.other} size={38} />
-                    : <div style={{ width: 38, height: 38, borderRadius: '50%', background: 'linear-gradient(135deg,#a855f7,#7c3aed)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, border: '1px solid rgba(255,255,255,0.2)' }}>
-                        <i className="fa-solid fa-users" style={{ color: '#fff', fontSize: '14px' }} />
-                      </div>
-                  }
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: '10px', borderBottom: '1px solid var(--dl-border)', flexShrink: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  {activeConv.type === 'direct' ? (
+                    <Avatar user={activeConv.other} size={36} />
+                  ) : (
+                    <div style={{ width: 36, height: 36, borderRadius: 'var(--dv-radius-md)', background: 'var(--dl-glass-elevated)', border: '1px solid var(--dl-border-strong)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--dv-text-primary)', fontSize: '14px' }}>
+                      <i className="fa-solid fa-users" />
+                    </div>
+                  )}
                   <div>
-                    <p style={{ color: '#fff', fontWeight: 800, fontSize: '15px', margin: 0, fontFamily: 'Montserrat' }}>
-                      {convTitle(activeConv)}
-                    </p>
-                    {activeConv.type === 'direct' && activeConv.other?.current_activity && (
-                      <p style={{ color: activeConv.other.current_activity === 'offline' ? '#71717a' : '#10b981', fontSize: '11px', fontWeight: 700, margin: '2px 0 0 0' }}>
-                        {activeConv.other.current_activity === 'offline' ? (isRu ? '● Офлайн' : '● Offline') : (isRu ? '● Онлайн' : '● Online')}
-                      </p>
-                    )}
-                    {activeConv.type === 'group' && (
-                      <p style={{ color: '#a855f7', fontSize: '11px', fontWeight: 700, margin: '2px 0 0 0' }}>
-                        {isRu ? 'Групповой чат' : 'Group Chat'}
-                      </p>
-                    )}
+                    <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>{convTitle(activeConv)}</div>
+                    <div style={{ fontSize: '11.5px', color: activeConv.type === 'group' ? 'var(--dv-text-muted)' : (activeConv.other?.current_activity === 'offline' ? 'var(--dv-text-muted)' : 'var(--dv-success)') }}>
+                      {activeConv.type === 'group'
+                        ? (isRu ? 'Групповой чат' : 'Group chat')
+                        : (activeConv.other?.current_activity === 'offline' ? (isRu ? 'Офлайн' : 'Offline') : (isRu ? 'В сети' : 'Online'))}
+                    </div>
                   </div>
                 </div>
 
-                {/* Кнопки действий: Участники группы + Удалить чат */}
-                <div style={{ display: 'flex', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   {activeConv.type === 'group' && (
-                    <button
-                      onClick={loadGroupMembers}
-                      title={isRu ? 'Участники группы' : 'Group Members'}
-                      style={{
-                        background: 'rgba(168,85,247,0.12)', border: '1px solid rgba(168,85,247,0.25)',
-                        color: '#a855f7', borderRadius: '10px', padding: '8px 12px',
-                        cursor: 'pointer', fontSize: '12px', fontWeight: 700, fontFamily: 'Montserrat',
-                        display: 'flex', alignItems: 'center', gap: '6px', transition: 'all 0.2s'
-                      }}
-                      onMouseEnter={e => e.currentTarget.style.background = 'rgba(168,85,247,0.25)'}
-                      onMouseLeave={e => e.currentTarget.style.background = 'rgba(168,85,247,0.12)'}
-                    >
-                      <i className="fa-solid fa-users" />
-                      <span>{isRu ? 'Участники' : 'Members'}</span>
-                    </button>
+                    <DvButton variant="secondary" size="sm" icon="fa-users" onClick={loadGroupMembers}>
+                      {isRu ? 'Участники' : 'Members'}
+                    </DvButton>
                   )}
-                  <button
-                    onClick={handleDeleteConversation}
-                    title={isRu ? 'Удалить чат' : 'Delete Chat'}
-                    style={{
-                      background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.25)',
-                      color: '#f87171', borderRadius: '10px', padding: '8px 12px',
-                      cursor: 'pointer', fontSize: '12px', fontWeight: 700, fontFamily: 'Montserrat',
-                      display: 'flex', alignItems: 'center', gap: '6px', transition: 'all 0.2s'
-                    }}
-                    onMouseEnter={e => e.currentTarget.style.background = 'rgba(239,68,68,0.25)'}
-                    onMouseLeave={e => e.currentTarget.style.background = 'rgba(239,68,68,0.12)'}
-                  >
-                    <i className="fa-solid fa-trash-can" />
-                    <span>{isRu ? 'Удалить' : 'Delete'}</span>
-                  </button>
+                  {confirmDelete ? (
+                    <>
+                      <DvButton variant="danger" size="sm" onClick={handleDeleteConversation}>
+                        {isRu ? 'Подтвердить' : 'Confirm'}
+                      </DvButton>
+                      <DvButton variant="ghost" size="sm" onClick={() => setConfirmDelete(false)}>
+                        {isRu ? 'Отмена' : 'Cancel'}
+                      </DvButton>
+                    </>
+                  ) : (
+                    <DvIconButton icon="fa-trash-can" label={isRu ? 'Удалить чат' : 'Delete Chat'} danger size={32} onClick={() => setConfirmDelete(true)} />
+                  )}
                 </div>
               </div>
 
-              {/* Сообщения */}
-              <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '10px', paddingRight: '4px' }}>
-                {messages.map((msg) => {
+              <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px', paddingRight: '4px' }}>
+                {messages.map(msg => {
                   const isMe = msg.sender_id === profile?.id;
                   return (
-                    <div key={msg.id} style={{ display: 'flex', justifyContent: isMe ? 'flex-end' : 'flex-start', gap: '10px', alignItems: 'flex-end' }}>
-                      {!isMe && <Avatar user={{ username: msg.sender_name, avatar_url: msg.avatar_url }} size={30} />}
-                      <div style={{
-                        maxWidth: '68%',
-                        background: isMe
-                          ? 'linear-gradient(135deg, rgba(59,130,246,0.95), rgba(37,99,235,0.95))'
-                          : 'rgba(255, 255, 255, 0.07)',
-                        backdropFilter: isMe ? 'none' : 'blur(10px)',
-                        border: isMe ? 'none' : '1px solid rgba(255, 255, 255, 0.1)',
-                        borderRadius: isMe ? '18px 18px 4px 18px' : '18px 18px 18px 4px',
-                        padding: '12px 16px', boxShadow: isMe ? '0 4px 14px rgba(37,99,235,0.3)' : '0 4px 14px rgba(0,0,0,0.2)'
-                      }}>
+                    <div key={msg.id} style={{ display: 'flex', justifyContent: isMe ? 'flex-end' : 'flex-start', gap: '8px', alignItems: 'flex-end' }}>
+                      {!isMe && <Avatar user={{ username: msg.sender_name, avatar_url: msg.avatar_url }} size={28} />}
+                      <div
+                        style={{
+                          maxWidth: '70%',
+                          background: isMe ? 'var(--dl-accent)' : 'var(--dl-glass-elevated)',
+                          color: isMe ? 'var(--dl-accent-fg)' : 'var(--dv-text-primary)',
+                          border: isMe ? 'none' : '1px solid var(--dl-border)',
+                          borderRadius: 'var(--dv-radius-lg)',
+                          padding: '9px 12px',
+                        }}
+                      >
                         {!isMe && (
-                          <p style={{ color: '#c084fc', fontSize: '12px', fontWeight: 800, margin: '0 0 4px 0', fontFamily: 'Montserrat' }}>
+                          <div style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--dv-text-secondary)', marginBottom: '2px' }}>
                             {msg.sender_name}
-                          </p>
+                          </div>
                         )}
-                        <p style={{ color: '#fff', fontSize: '13px', fontWeight: 500, margin: 0, lineHeight: '1.5', wordBreak: 'break-word' }}>
-                          {msg.content}
-                        </p>
-                        <p style={{ color: isMe ? 'rgba(255,255,255,0.7)' : '#71717a', fontSize: '10px', fontWeight: 700, margin: '6px 0 0 0', textAlign: isMe ? 'right' : 'left' }}>
+                        <div style={{ fontSize: '13px', lineHeight: 1.45, wordBreak: 'break-word' }}>{msg.content}</div>
+                        <div className="dl-mono" style={{ fontSize: '10px', opacity: 0.7, marginTop: '4px', textAlign: isMe ? 'right' : 'left' }}>
                           {formatTime(msg.sent_at)}
-                        </p>
+                        </div>
                       </div>
                     </div>
                   );
@@ -608,48 +515,29 @@ export default function ChatPage({ profile }) {
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Input отправки сообщений */}
-              <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexShrink: 0 }}>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0 }}>
                 <input
                   value={inputText}
                   onChange={e => setInputText(e.target.value)}
                   onKeyDown={e => e.key === 'Enter' && !e.shiftKey && sendMessage()}
                   placeholder={isRu ? 'Написать сообщение...' : 'Type a message...'}
-                  style={{
-                    flex: 1, background: 'rgba(0, 0, 0, 0.35)', border: '1px solid rgba(255, 255, 255, 0.1)',
-                    borderRadius: '16px', padding: '12px 16px', color: '#fff', fontSize: '13px',
-                    fontFamily: 'inherit', outline: 'none'
-                  }}
+                  style={{ flex: 1 }}
                 />
-                <button
-                  onClick={sendMessage} disabled={!inputText.trim() || sendingMsg}
-                  style={{
-                    width: '46px', height: '46px', borderRadius: '16px', border: 'none',
-                    background: 'linear-gradient(135deg,#3b82f6,#2563eb)', color: '#fff', cursor: 'pointer',
-                    display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '16px',
-                    opacity: !inputText.trim() ? 0.4 : 1, flexShrink: 0, transition: 'all 0.2s',
-                    boxShadow: '0 4px 14px rgba(37,99,235,0.3)'
-                  }}
-                  onMouseEnter={e => { if (inputText.trim()) e.currentTarget.style.background = '#2563eb'; }}
-                  onMouseLeave={e => { if (inputText.trim()) e.currentTarget.style.background = 'linear-gradient(135deg,#3b82f6,#2563eb)'; }}
-                >
-                  <i className="fa-solid fa-paper-plane" />
-                </button>
+                <DvButton variant="primary" icon="fa-paper-plane" disabled={!inputText.trim() || sendingMsg} onClick={sendMessage}>
+                  {isRu ? 'Отправить' : 'Send'}
+                </DvButton>
               </div>
             </>
           ) : (
-            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '16px' }}>
-              <div style={{ width: '64px', height: '64px', borderRadius: '20px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <i className="fa-regular fa-comment-dots" style={{ color: '#52525b', fontSize: '26px' }} />
-              </div>
-              <p style={{ color: '#71717a', fontWeight: 700, fontSize: '14px', textAlign: 'center', fontFamily: 'Montserrat' }}>
-                {isRu ? 'Выберите диалог или нажмите + для создания' : 'Select a conversation or click + to start'}
-              </p>
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '10px', color: 'var(--dv-text-muted)' }}>
+              <i className="fa-regular fa-comment-dots" style={{ fontSize: '26px' }} />
+              <span style={{ fontSize: '13px' }}>
+                {isRu ? 'Выберите диалог или начните новый' : 'Select a conversation or start a new one'}
+              </span>
             </div>
           )
         )}
-      </div>
-
+      </GlassPanel>
     </div>
   );
 }

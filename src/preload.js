@@ -36,6 +36,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   
   minimizeWindow: () => ipcRenderer.send('window-minimize'),
+  toggleMaximizeWindow: () => ipcRenderer.send('window-maximize'),
+  onMaximizeChange: (cb) => {
+    const handler = (_, isMax) => cb(isMax);
+    ipcRenderer.on('window-maximized-changed', handler);
+    return () => ipcRenderer.removeListener('window-maximized-changed', handler);
+  },
   closeWindow: () => ipcRenderer.send('window-close'),
 
   // --- ОБНОВЛЕНИЯ ЛАУНЧЕРА ---

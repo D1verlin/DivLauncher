@@ -1,6 +1,14 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from '../utils/i18n';
+import {
+  GlassPanel,
+  SectionHeader,
+  DvButton,
+  DvIconButton,
+  DvSegmented,
+  DvSearchInput,
+  DvSelect,
+} from '../components/dv';
 
 const CATEGORIES = [
   { id: '', nameKey: 'mods_category_all', icon: 'fa-globe' },
@@ -11,21 +19,23 @@ const CATEGORIES = [
   { id: 'adventure', nameKey: 'mods_category_adv', icon: 'fa-map' },
   { id: 'decoration', nameKey: 'mods_category_dec', icon: 'fa-couch' },
   { id: 'library', nameKey: 'mods_category_lib', icon: 'fa-book' },
-  { id: 'worldgen', nameKey: 'mods_category_gen', icon: 'fa-earth-americas' }
+  { id: 'worldgen', nameKey: 'mods_category_gen', icon: 'fa-earth-americas' },
 ];
 
 const SORT_OPTIONS = [
   { id: 'popular', nameKey: 'mods_sort_pop', icon: 'fa-fire' },
   { id: 'downloads', nameKey: 'mods_sort_dl', icon: 'fa-download' },
   { id: 'updated', nameKey: 'mods_sort_upd', icon: 'fa-calendar' },
-  { id: 'name', nameKey: 'mods_sort_alpha', icon: 'fa-sort-alpha-down' }
+  { id: 'name', nameKey: 'mods_sort_alpha', icon: 'fa-arrow-down-a-z' },
 ];
 
 export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }) {
   const { lang, t } = useTranslation();
+  const isRu = lang === 'ru';
+
   const [source, setSource] = useState('curse'); // 'curse' | 'modrinth'
   const [projectType, setProjectType] = useState('mod'); // 'mod' | 'resourcepack' | 'shader'
-  
+
   const [mods, setMods] = useState([]);
   const [installedMods, setInstalledMods] = useState([]);
   const [search, setSearch] = useState('');
@@ -49,7 +59,6 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
   const [versionsList, setVersionsList] = useState([]);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [activeScreenshotIndex, setActiveScreenshotIndex] = useState(0);
-  const [isLightboxOpen, setIsLightboxOpen] = useState(false);
   const [selectedTab, setSelectedTab] = useState('description'); // 'description' | 'versions' | 'dependencies' | 'gallery'
 
   const [selectedPublisher, setSelectedPublisher] = useState(null);
@@ -75,10 +84,10 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
     listScrollRef.current = node;
   }, []);
 
-  const getCurseLoader = (loader) => {
-    if (loader === 'hybrid') return 'forge';
-    if (loader === 'vanilla' || !loader) return null;
-    return loader;
+  const getCurseLoader = (l) => {
+    if (l === 'hybrid') return 'forge';
+    if (l === 'vanilla' || !l) return null;
+    return l;
   };
 
   const loader = getCurseLoader(currentPack?.loaderType);
@@ -95,7 +104,7 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
     if (sortKey === 'downloads') return { sortField: 6, sortOrder: 'desc' };
     if (sortKey === 'updated') return { sortField: 3, sortOrder: 'desc' };
     if (sortKey === 'name') return { sortField: 4, sortOrder: 'asc' };
-    return { sortField: 2, sortOrder: 'desc' }; // popular
+    return { sortField: 2, sortOrder: 'desc' };
   };
 
   const translateShortDescriptions = useCallback(async (hits, append = false) => {
@@ -106,7 +115,7 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
       const res = await window.electronAPI.translateText(batchText, 'ru');
       if (res.success && res.text) {
         const translatedParts = res.text.split('837492').map(p => p.trim());
-        
+
         if (append) {
           setMods(prev => {
             const baseLength = prev.length - hits.length;
@@ -114,9 +123,7 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
               if (idx >= baseLength) {
                 const partIdx = idx - baseLength;
                 const trans = translatedParts[partIdx];
-                if (trans) {
-                  return { ...m, description: trans };
-                }
+                if (trans) return { ...m, description: trans };
               }
               return m;
             });
@@ -124,15 +131,13 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
         } else {
           setMods(prev => prev.map((m, idx) => {
             const trans = translatedParts[idx];
-            if (trans) {
-              return { ...m, description: trans };
-            }
+            if (trans) return { ...m, description: trans };
             return m;
           }));
         }
       }
     } catch (err) {
-      console.error("Translation error:", err);
+      console.error('Translation error:', err);
     }
   }, [lang]);
 
@@ -140,7 +145,7 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
     if (!loader || !currentPack) return;
     setLoading(true);
     setError('');
-    
+
     try {
       const queryStr = search.trim();
 
@@ -151,21 +156,16 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
         } catch {
           favs = [];
         }
-        
-        let filtered = favs.filter(m => 
-          m.source === source && 
+
+        const filtered = favs.filter(m =>
+          m.source === source &&
           m.projectType === projectType &&
-          (!queryStr || 
-            (m.title && m.title.toLowerCase().includes(queryStr.toLowerCase())) || 
-            (m.author && m.author.toLowerCase().includes(queryStr.toLowerCase()))
-          )
+          (!queryStr ||
+            (m.title && m.title.toLowerCase().includes(queryStr.toLowerCase())) ||
+            (m.author && m.author.toLowerCase().includes(queryStr.toLowerCase())))
         );
-        
-        if (sortBy === 'downloads') {
-          filtered.sort((a, b) => (b.downloads || 0) - (a.downloads || 0));
-        } else if (sortBy === 'updated') {
-          filtered.sort((a, b) => (b.downloads || 0) - (a.downloads || 0));
-        } else if (sortBy === 'name') {
+
+        if (sortBy === 'name') {
           filtered.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
         } else {
           filtered.sort((a, b) => (b.downloads || 0) - (a.downloads || 0));
@@ -174,65 +174,56 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
         const pageSize = 12;
         const offset = isLoadMore ? (page + 1) * pageSize : 0;
         const paginated = filtered.slice(0, offset + pageSize);
-        
-        if (isLoadMore) {
-          setMods(paginated);
-          setPage(page + 1);
-        } else {
-          setMods(paginated);
-          setPage(0);
-        }
+
+        setMods(paginated);
+        setPage(isLoadMore ? page + 1 : 0);
         setLoading(false);
         return;
       }
-      
+
       const offset = isLoadMore ? (page + 1) * 12 : 0;
       const { sortField, sortOrder } = getSortParams(sortBy);
-      
+
       let res;
       if (source === 'curse') {
         res = await window.electronAPI.searchCurse(selectedPublisher ? '' : queryStr, {
           mcVersion: currentPack.mcVersion,
-          loader: loader,
+          loader,
           category: selectedPublisher ? '' : activeCategory,
           limit: 12,
-          offset: offset,
+          offset,
           sortField,
           sortOrder,
-          author: selectedPublisher || undefined
+          author: selectedPublisher || undefined,
         });
       } else {
         res = await window.electronAPI.searchModrinth(selectedPublisher ? '' : queryStr, {
           mcVersion: currentPack.mcVersion,
-          loader: loader,
+          loader,
           category: selectedPublisher ? '' : activeCategory,
           limit: 12,
-          offset: offset,
+          offset,
           sortField,
           sortOrder,
           projectType,
-          author: selectedPublisher || undefined
+          author: selectedPublisher || undefined,
         });
       }
-      
+
       if (!res.success) {
         throw new Error(res.error || t('error'));
       }
-      
+
       const data = res.data;
-      
+
       if (isLoadMore) {
         setMods(prev => [...prev, ...data.hits]);
         setPage(page + 1);
-        if (lang === 'ru') {
-          translateShortDescriptions(data.hits, true);
-        }
+        if (lang === 'ru') translateShortDescriptions(data.hits, true);
       } else {
         setMods(data.hits);
         setPage(0);
-        if (lang === 'ru') {
-          translateShortDescriptions(data.hits, false);
-        }
+        if (lang === 'ru') translateShortDescriptions(data.hits, false);
       }
     } catch (err) {
       setError(err.message);
@@ -270,26 +261,20 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
   const getInstalledFileName = useCallback((mod) => {
     if (!mod) return null;
     const map = getInstalledMap();
-    
-    // 1. Precise match via saved mapping
+
     if (mod.id && map[mod.id]) {
       const fileName = map[mod.id];
-      if (installedMods.includes(fileName)) {
-        return fileName;
-      }
+      if (installedMods.includes(fileName)) return fileName;
     }
-    
-    // 2. Fallback fuzzy match via slug
+
     if (mod.slug) {
       const slugLower = mod.slug.toLowerCase();
       const slugNoDashes = slugLower.replace(/-/g, '');
       const found = installedMods.find(f => {
         const fileLower = f.toLowerCase();
-        return fileLower.includes(slugLower) || 
-               fileLower.includes(slugNoDashes);
+        return fileLower.includes(slugLower) || fileLower.includes(slugNoDashes);
       });
       if (found) {
-        // Auto-associate in map for future fast precise matching
         if (mod.id) {
           map[mod.id] = found;
           saveInstalledMap(map);
@@ -304,11 +289,11 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
     setInstallingTarget(mod.slug);
     try {
       const installedFile = getInstalledFileName(mod);
-      
+
       if (installedFile) {
         const resDel = await window.electronAPI.deleteMod(currentPack.clientDir, installedFile, projectType);
         if (!resDel.success) throw new Error(resDel.error);
-        
+
         const map = getInstalledMap();
         delete map[mod.id];
         saveInstalledMap(map);
@@ -316,18 +301,14 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
         const res = source === 'curse'
           ? await window.electronAPI.getCurseVersions(mod.id, [loader], [currentPack.mcVersion])
           : await window.electronAPI.getModrinthVersions(mod.id, [loader], [currentPack.mcVersion]);
-        if (!res.success) {
-          throw new Error(res.error || t('mods_no_versions'));
-        }
-        
+        if (!res.success) throw new Error(res.error || t('mods_no_versions'));
+
         const versions = res.data;
-        if (!versions || versions.length === 0) {
-          throw new Error(t('mods_no_versions'));
-        }
-        
+        if (!versions || versions.length === 0) throw new Error(t('mods_no_versions'));
+
         const latestVersion = versions[0];
         const file = latestVersion.files.find(f => f.primary) || latestVersion.files[0];
-        
+
         const resDl = await window.electronAPI.downloadMod(file.url, currentPack.clientDir, file.filename, projectType);
         if (!resDl.success) throw new Error(resDl.error);
 
@@ -335,7 +316,7 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
         map[mod.id] = file.filename;
         saveInstalledMap(map);
       }
-      
+
       await fetchInstalledMods();
     } catch (err) {
       showAlert(t('error'), err.message);
@@ -349,14 +330,14 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
     try {
       const file = versionFile.files[0];
       if (!file) throw new Error(t('error'));
-      
+
       const resDl = await window.electronAPI.downloadMod(file.url, currentPack.clientDir, file.filename, projectType);
       if (!resDl.success) throw new Error(resDl.error);
-      
+
       const map = getInstalledMap();
       map[mod.id] = file.filename;
       saveInstalledMap(map);
-      
+
       await fetchInstalledMods();
     } catch (err) {
       showAlert(t('error'), err.message);
@@ -370,11 +351,11 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
     try {
       const resDel = await window.electronAPI.deleteMod(currentPack.clientDir, fileName, projectType);
       if (!resDel.success) throw new Error(resDel.error);
-      
+
       const map = getInstalledMap();
       delete map[mod.id];
       saveInstalledMap(map);
-      
+
       await fetchInstalledMods();
     } catch (err) {
       showAlert(t('error'), err.message);
@@ -400,7 +381,7 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
     setSelectedTab('description');
     setTranslatedBody('');
     setTranslatingBody(false);
-    
+
     try {
       const [projRes, versionsRes] = await Promise.all([
         activeSource === 'curse'
@@ -408,10 +389,12 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
           : window.electronAPI.getModrinthProject(mod.id),
         activeSource === 'curse'
           ? window.electronAPI.getCurseVersions(mod.id, [loader], [currentPack.mcVersion])
-          : window.electronAPI.getModrinthVersions(mod.id, [loader], [currentPack.mcVersion])
+          : window.electronAPI.getModrinthVersions(mod.id, [loader], [currentPack.mcVersion]),
       ]);
-      
-      if (!projRes.success) throw new Error(projRes.error || (lang === 'ru' ? 'Не удалось загрузить детали мода' : 'Failed to load details'));
+
+      if (!projRes.success) {
+        throw new Error(projRes.error || (isRu ? 'Не удалось загрузить детали мода' : 'Failed to load details'));
+      }
       setSelectedModData(projRes.data);
       if (versionsRes.success) {
         setVersionsList(versionsRes.data);
@@ -442,20 +425,15 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
           categories: mod.categories || [],
           description: mod.description || '',
           slug: mod.slug,
-          source: source,
-          projectType: projectType
+          source,
+          projectType,
         };
         updated = [...prev, newFav];
       }
       localStorage.setItem('favorite_mods', JSON.stringify(updated));
-      
-      if (activeCategory === 'favorites') {
-        setMods(prevMods => {
-          if (exists) {
-            return prevMods.filter(m => (m.id || m.project_id) !== modId);
-          }
-          return prevMods;
-        });
+
+      if (activeCategory === 'favorites' && exists) {
+        setMods(prevMods => prevMods.filter(m => (m.id || m.project_id) !== modId));
       }
       return updated;
     });
@@ -472,9 +450,7 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
   };
 
   const handleOpenFolder = () => {
-    if (currentPack) {
-      window.electronAPI.openClientFolder(currentPack);
-    }
+    if (currentPack) window.electronAPI.openClientFolder(currentPack);
   };
 
   const parseMarkdown = (md) => {
@@ -482,18 +458,17 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
     if (md.trim().startsWith('<') || md.includes('<p>') || md.includes('</div>') || md.includes('<a ')) {
       return md;
     }
-    let html = md
+    return md
       .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
       .replace(/\*(.*?)\*/g, '<em>$1</em>')
-      .replace(/^### (.*$)/gim, '<h4 style="margin: 16px 0 8px; color: #fff; font-weight: 700;">$1</h4>')
-      .replace(/^## (.*$)/gim, '<h3 style="margin: 20px 0 10px; color: #fff; font-weight: 800;">$1</h3>')
-      .replace(/^# (.*$)/gim, '<h2 style="margin: 24px 0 12px; color: #fff; font-weight: 900;">$1</h2>')
-      .replace(/^\s*-\s+(.*$)/gim, '<li style="margin-left: 20px; margin-bottom: 6px; color: #d4d4d8;">$1</li>')
-      .replace(/^\s*\*\s+(.*$)/gim, '<li style="margin-left: 20px; margin-bottom: 6px; color: #d4d4d8;">$1</li>')
-      .replace(/```([\s\S]*?)```/g, '<pre style="background: rgba(0,0,0,0.3); padding: 12px; border-radius: 8px; overflow-x: auto; font-family: monospace; color: #e4e4e7; margin: 12px 0;">$1</pre>')
-      .replace(/`([^`\n]+?)`/g, '<code style="background: rgba(255,255,255,0.06); padding: 2px 6px; border-radius: 4px; font-family: monospace; color: #e4e4e7;">$1</code>')
+      .replace(/^### (.*$)/gim, '<h4 style="margin: 14px 0 6px; color: var(--dv-text-primary); font-weight: 700;">$1</h4>')
+      .replace(/^## (.*$)/gim, '<h3 style="margin: 18px 0 8px; color: var(--dv-text-primary); font-weight: 800;">$1</h3>')
+      .replace(/^# (.*$)/gim, '<h2 style="margin: 22px 0 10px; color: var(--dv-text-primary); font-weight: 800;">$1</h2>')
+      .replace(/^\s*-\s+(.*$)/gim, '<li style="margin-left: 18px; margin-bottom: 5px; color: var(--dv-text-secondary);">$1</li>')
+      .replace(/^\s*\*\s+(.*$)/gim, '<li style="margin-left: 18px; margin-bottom: 5px; color: var(--dv-text-secondary);">$1</li>')
+      .replace(/```([\s\S]*?)```/g, '<pre style="background: var(--dv-surface); padding: 12px; border-radius: 10px; overflow-x: auto; font-family: var(--dv-font-mono); color: var(--dv-text-primary); margin: 12px 0; border: 1px solid var(--dl-border);">$1</pre>')
+      .replace(/`([^`\n]+?)`/g, '<code style="background: rgba(255,255,255,0.07); padding: 2px 6px; border-radius: 5px; font-family: var(--dv-font-mono); color: var(--dv-text-primary);">$1</code>')
       .replace(/\n/g, '<br/>');
-    return html;
   };
 
   const handleDescriptionClick = (e) => {
@@ -504,91 +479,6 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
     }
   };
 
-  if (!loader) {
-    return (
-      <div style={{ padding: '40px', color: '#fff', textAlign: 'center', height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center' }}>
-        <div style={{ background: 'rgba(10, 10, 16, 0.5)', backdropFilter: 'blur(24px)', border: '1px solid rgba(255,255,255,0.07)', padding: '40px 30px', borderRadius: '20px', maxWidth: '500px', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-          <i className="fa-solid fa-triangle-exclamation" style={{ fontSize: '48px', color: '#ef4444', marginBottom: '20px' }}></i>
-          <h2 style={{ fontSize: '20px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '10px' }}>
-            {lang === 'ru' ? 'Сборка не поддерживает моды' : 'Pack does not support mods'}
-          </h2>
-          <p style={{ color: '#a1a1aa', fontSize: '14px', lineHeight: '1.6', margin: '0 0 24px' }}>
-            {lang === 'ru' 
-              ? 'Vanilla-сборки не поддерживают модификации. Выберите или создайте сборку на базе Fabric, Forge или NeoForge в настройках.'
-              : 'Vanilla modpacks do not support modifications. Choose or create a pack based on Fabric, Forge or NeoForge in the settings.'}
-          </p>
-          <motion.button 
-            whileHover={{ background: 'rgba(16, 185, 129, 0.2)' }}
-            whileTap={{ opacity: 0.85 }}
-            onClick={onBack} 
-            style={{ padding: '12px 24px', background: 'rgba(16, 185, 129, 0.1)', color: '#10b981', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '11px', cursor: 'pointer', fontWeight: 800, fontSize: '13px', textTransform: 'uppercase', letterSpacing: '1.6px' }}
-          >
-            <i className="fa-solid fa-arrow-left" style={{ marginRight: '8px' }}></i>
-            {lang === 'ru' ? 'Вернуться к сборке' : 'Return to pack'}
-          </motion.button>
-        </div>
-      </div>
-    );
-  }
-
-  // Common glass panel style
-  const glassPanelStyle = {
-    background: 'rgba(10, 10, 16, 0.5)',
-    backdropFilter: 'blur(24px)',
-    WebkitBackdropFilter: 'blur(24px)',
-    border: '1px solid rgba(255, 255, 255, 0.07)',
-    borderRadius: '20px',
-    overflow: 'hidden',
-    display: 'flex',
-    flexDirection: 'column',
-    height: '100%',
-    width: '100%',
-    padding: '25px',
-    boxSizing: 'border-box'
-  };
-
-  const actionButtonAccentStyle = (isDel = false) => ({
-    background: isDel 
-      ? 'linear-gradient(135deg, rgba(239,68,68,0.14), rgba(185,28,28,0.09))'
-      : 'linear-gradient(135deg, rgba(16,185,129,0.14), rgba(5,150,105,0.09))',
-    border: isDel 
-      ? '1px solid rgba(239,68,68,0.32)' 
-      : '1px solid rgba(16,185,129,0.32)',
-    color: isDel ? '#f87171' : '#34d399',
-    borderRadius: '11px',
-    padding: '9px 14px',
-    fontWeight: 800,
-    cursor: 'pointer',
-    fontFamily: 'Montserrat',
-    fontSize: '11px',
-    textTransform: 'uppercase',
-    letterSpacing: '1px',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: '6px',
-    transition: 'all 0.2s'
-  });
-
-  const secondaryButtonStyle = {
-    background: 'rgba(255, 255, 255, 0.03)',
-    border: '1px solid rgba(255, 255, 255, 0.07)',
-    color: '#e4e4e7',
-    borderRadius: '11px',
-    padding: '9px 14px',
-    fontWeight: 800,
-    cursor: 'pointer',
-    fontFamily: 'Montserrat',
-    fontSize: '11px',
-    textTransform: 'uppercase',
-    letterSpacing: '1px',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: '6px',
-    transition: 'all 0.2s'
-  };
-
   const handleTranslateBody = async () => {
     if (!selectedModData || !selectedModData.body) return;
     setTranslatingBody(true);
@@ -597,7 +487,7 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
       if (res.success && res.text) {
         setTranslatedBody(res.text);
       } else {
-        throw new Error(res.error || "Translation failed");
+        throw new Error(res.error || 'Translation failed');
       }
     } catch (err) {
       showAlert(t('error'), err.message);
@@ -609,10 +499,7 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await Promise.all([
-        fetchInstalledMods(),
-        searchMods(false)
-      ]);
+      await Promise.all([fetchInstalledMods(), searchMods(false)]);
     } catch (err) {
       console.error(err);
     } finally {
@@ -636,18 +523,14 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
 
   const handleDeleteMod = async (fileName) => {
     if (!currentPack || !currentPack.clientDir) return;
-    const confirmMsg = lang === 'ru' 
-      ? `Вы действительно хотите удалить ${fileName}?` 
+    const confirmMsg = isRu
+      ? `Вы действительно хотите удалить ${fileName}?`
       : `Are you sure you want to delete ${fileName}?`;
-    const confirmed = await showConfirm(
-      lang === 'ru' ? 'Удалить?' : 'Delete?',
-      confirmMsg
-    );
+    const confirmed = await showConfirm(isRu ? 'Удалить?' : 'Delete?', confirmMsg);
     if (!confirmed) return;
     try {
       const res = await window.electronAPI.deleteMod(currentPack.clientDir, fileName, projectType);
       if (res.success) {
-        // Also update map
         const map = getInstalledMap();
         for (const key of Object.keys(map)) {
           if (map[key] === fileName || map[key] === fileName.replace('.disabled', '')) {
@@ -666,8 +549,6 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
 
   const handleInstalledModClick = async (fileName) => {
     const baseName = fileName.toLowerCase().endsWith('.disabled') ? fileName.slice(0, -9) : fileName;
-    
-    // 1. Precise lookup in the installed_map
     const map = getInstalledMap();
     const foundModId = Object.keys(map).find(key => {
       const val = map[key];
@@ -676,10 +557,8 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
 
     if (foundModId) {
       const isCurseId = /^\d+$/.test(foundModId);
-      const modSource = isCurseId ? 'curse' : 'modrinth';
-      handleOpenDetails({ id: foundModId }, modSource);
+      handleOpenDetails({ id: foundModId }, isCurseId ? 'curse' : 'modrinth');
     } else {
-      // 2. Fallback lookup in currently loaded search results
       const matchedMod = mods.find(m => {
         const installed = getInstalledFileName(m);
         return installed === fileName || (installed && installed.replace('.disabled', '').toLowerCase() === baseName.toLowerCase());
@@ -687,7 +566,6 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
       if (matchedMod) {
         handleOpenDetails(matchedMod, source);
       } else {
-        // 3. Ultimate fallback: fill search input and trigger search
         const info = getFriendlyModInfo(fileName);
         setSearch(info.title);
       }
@@ -696,204 +574,211 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
 
   const getFriendlyModInfo = (fileName) => {
     const baseName = fileName.toLowerCase().endsWith('.disabled') ? fileName.slice(0, -9) : fileName;
-    // Try to find in currently visible mods
     const matchedMod = mods.find(m => {
       const installed = getInstalledFileName(m);
       return installed === fileName || (installed && installed.replace('.disabled', '').toLowerCase() === baseName.toLowerCase());
     });
     if (matchedMod) {
-      return {
-        title: matchedMod.title,
-        icon_url: matchedMod.icon_url,
-        author: matchedMod.author
-      };
+      return { title: matchedMod.title, icon_url: matchedMod.icon_url, author: matchedMod.author };
     }
-    
-    // Fallback: extract a readable title from filename
+
     let namePart = baseName.replace(/\.jar$|\.zip$/i, '');
-    // Remove version numbers or tags like -mc1.20-fabric etc.
     namePart = namePart.split('-')[0].split('_')[0];
     const readable = namePart
       .replace(/[-_]/g, ' ')
       .replace(/([a-z])([A-Z])/g, '$1 $2')
       .replace(/^./, str => str.toUpperCase());
-    
-    return {
-      title: readable,
-      icon_url: null,
-      author: null
-    };
+
+    return { title: readable, icon_url: null, author: null };
   };
 
   const formatDownloads = (dl) => {
     if (!dl) return '0';
     if (dl >= 1000000) return `${(dl / 1000000).toFixed(1)}M`;
     if (dl >= 1000) return `${(dl / 1000).toFixed(0)}K`;
-    return dl;
+    return String(dl);
+  };
+
+  if (!loader) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', width: '100%' }} className="tab-enter">
+        <GlassPanel variant="elevated" padding="32px" style={{ maxWidth: '460px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '14px' }}>
+          <div style={{ width: '48px', height: '48px', borderRadius: 'var(--dv-radius-md)', background: 'rgba(255, 85, 85, 0.14)', border: '1px solid rgba(255, 85, 85, 0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--dv-danger)', fontSize: '20px' }}>
+            <i className="fa-solid fa-triangle-exclamation" />
+          </div>
+          <h2 className="dl-display" style={{ fontSize: '20px', margin: 0, color: 'var(--dv-text-primary)' }}>
+            {isRu ? 'Моды не поддерживаются' : 'Mods unsupported'}
+          </h2>
+          <p style={{ color: 'var(--dv-text-secondary)', fontSize: '13px', lineHeight: 1.55, margin: 0 }}>
+            {isRu
+              ? 'Vanilla-сборки не поддерживают модификации. Выберите или создайте сборку на базе Fabric, Forge или NeoForge.'
+              : 'Vanilla modpacks do not support modifications. Select or create a Fabric, Forge or NeoForge pack.'}
+          </p>
+          <DvButton variant="primary" icon="fa-arrow-left" onClick={onBack}>
+            {isRu ? 'Вернуться к сборке' : 'Return to pack'}
+          </DvButton>
+        </GlassPanel>
+      </div>
+    );
+  }
+
+  const renderInstalledTag = (localFile, compact = false) => {
+    const isDisabled = localFile.endsWith('.disabled');
+    return (
+      <span
+        style={{
+          fontSize: '10px',
+          fontWeight: 700,
+          padding: compact ? '2px 6px' : '2px 8px',
+          borderRadius: 'var(--dv-radius-sm)',
+          background: isDisabled ? 'rgba(245, 166, 35, 0.14)' : 'var(--dl-accent-soft)',
+          border: isDisabled ? '1px solid rgba(245, 166, 35, 0.35)' : '1px solid var(--dl-accent-border)',
+          color: isDisabled ? 'var(--dv-warning)' : 'var(--dl-accent)',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {compact
+          ? (isRu ? (isDisabled ? 'Откл' : 'Уст') : (isDisabled ? 'Off' : 'On'))
+          : (isRu ? (isDisabled ? 'Отключён' : 'Установлен') : (isDisabled ? 'Disabled' : 'Installed'))}
+      </span>
+    );
   };
 
   const renderGridCard = (mod) => {
     const localFile = getInstalledFileName(mod);
     const isInstalled = !!localFile;
     const isFav = favorites.some(f => f.id === mod.id && f.source === source && f.projectType === projectType);
-    
+
     return (
-      <div
-        key={mod.project_id}
-        style={{
-          background: 'rgba(10, 10, 16, 0.35)',
-          border: isInstalled 
-            ? '1px solid rgba(16, 185, 129, 0.25)' 
-            : '1px solid rgba(255, 255, 255, 0.07)',
-          borderRadius: '20px',
-          padding: '20px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '12px',
-          transition: 'all 0.2s',
-          cursor: 'pointer',
-          position: 'relative'
-        }}
+      <dv-spotlight-card
+        key={mod.project_id || mod.id}
+        padding="md"
+        size="240"
         onClick={() => handleOpenDetails(mod)}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.background = 'rgba(255, 255, 255, 0.02)';
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.background = 'rgba(10, 10, 16, 0.35)';
+        style={{
+          display: 'block',
+          cursor: 'pointer',
+          borderColor: isInstalled ? 'var(--dl-accent-border)' : undefined,
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div style={{ display: 'flex', gap: '4px', overflow: 'hidden' }}>
-            {mod.categories.slice(0, 2).map(cat => (
-              <span 
-                key={cat} 
-                style={{ 
-                  padding: '2px 8px', 
-                  background: 'rgba(255, 255, 255, 0.05)', 
-                  border: '1px solid rgba(255, 255, 255, 0.07)', 
-                  borderRadius: '6px', 
-                  fontSize: '8px', 
-                  fontWeight: 800, 
-                  color: '#a1a1aa', 
-                  textTransform: 'uppercase' 
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', height: '100%' }}>
+          {/* Верхняя полоса: теги + звезда + статус */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+            <div style={{ display: 'flex', gap: '5px', minWidth: 0, overflow: 'hidden' }}>
+              {(mod.categories || []).slice(0, 2).map(cat => (
+                <span
+                  key={cat}
+                  style={{
+                    padding: '2px 7px',
+                    background: 'rgba(255, 255, 255, 0.05)',
+                    border: '1px solid var(--dl-border)',
+                    borderRadius: 'var(--dv-radius-sm)',
+                    fontSize: '10px',
+                    fontWeight: 600,
+                    color: 'var(--dv-text-secondary)',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {cat}
+                </span>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                onClick={(e) => toggleFavorite(mod, e)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  padding: '2px',
+                  color: isFav ? 'var(--dv-warning)' : 'var(--dv-text-muted)',
+                  cursor: 'pointer',
+                  fontSize: '13px',
                 }}
               >
-                {cat}
-              </span>
-            ))}
-          </div>
-          
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }} onClick={(e) => e.stopPropagation()}>
-            <motion.div
-              whileTap={{ opacity: 0.85 }}
-              onClick={(e) => toggleFavorite(mod, e)}
-              style={{ color: isFav ? '#fbbf24' : '#71717a', cursor: 'pointer', fontSize: '14px', display: 'flex', alignItems: 'center' }}
-            >
-              <i className={isFav ? "fa-solid fa-star" : "fa-regular fa-star"}></i>
-            </motion.div>
-            
-            {isInstalled && (
-              <span style={{ 
-                fontSize: '9px', 
-                fontWeight: 800, 
-                background: localFile.endsWith('.disabled') ? 'rgba(245, 158, 11, 0.1)' : 'rgba(16, 185, 129, 0.1)', 
-                border: localFile.endsWith('.disabled') ? '1px solid rgba(245, 158, 11, 0.2)' : '1px solid rgba(16, 185, 129, 0.2)', 
-                color: localFile.endsWith('.disabled') ? '#f59e0b' : '#10b981', 
-                padding: '2px 8px', 
-                borderRadius: '6px', 
-                textTransform: 'uppercase' 
-              }}>
-                {lang === 'ru' ? (localFile.endsWith('.disabled') ? 'Отключен' : 'Установлен') : (localFile.endsWith('.disabled') ? 'Disabled' : 'Installed')}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', gap: '14px', alignItems: 'center' }}>
-          {mod.icon_url ? (
-            <img src={mod.icon_url} alt={mod.title} style={{ width: '48px', height: '48px', borderRadius: '12px', objectFit: 'cover' }} />
-          ) : (
-            <div style={{ width: '48px', height: '48px', borderRadius: '12px', background: 'rgba(255,255,255,0.03)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '18px', color: '#71717a', border: '1px solid rgba(255,255,255,0.05)' }}>
-              <i className="fa-solid fa-puzzle-piece"></i>
+                <i className={isFav ? 'fa-solid fa-star' : 'fa-regular fa-star'} />
+              </button>
+              {isInstalled && renderInstalledTag(localFile)}
             </div>
-          )}
-          <div style={{ flexGrow: 1, overflow: 'hidden' }}>
-            <h3 style={{ margin: 0, fontSize: '14px', fontWeight: 800, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {mod.title}
-            </h3>
-            <div style={{ margin: '3px 0 0', fontSize: '11px', color: '#71717a', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span 
+          </div>
+
+          {/* Иконка и название */}
+          <div style={{ display: 'flex', gap: '12px', alignItems: 'center', minWidth: 0 }}>
+            {mod.icon_url ? (
+              <img
+                src={mod.icon_url}
+                alt={mod.title}
+                style={{ width: '44px', height: '44px', borderRadius: 'var(--dv-radius-md)', objectFit: 'cover', flexShrink: 0, border: '1px solid var(--dl-border)' }}
+              />
+            ) : (
+              <div style={{ width: '44px', height: '44px', borderRadius: 'var(--dv-radius-md)', background: 'var(--dl-glass-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '16px', color: 'var(--dv-text-muted)', border: '1px solid var(--dl-border)', flexShrink: 0 }}>
+                <i className="fa-solid fa-puzzle-piece" />
+              </div>
+            )}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <h3 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: 'var(--dv-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {mod.title}
+              </h3>
+              <button
+                type="button"
                 onClick={(e) => handlePublisherClick(mod.author, e)}
-                style={{ color: '#10b981', fontWeight: 800, cursor: 'pointer', textDecoration: 'underline' }}
-                onMouseEnter={e => e.currentTarget.style.color = '#34d399'}
-                onMouseLeave={e => e.currentTarget.style.color = '#10b981'}
+                style={{
+                  margin: '2px 0 0',
+                  padding: 0,
+                  background: 'transparent',
+                  border: 'none',
+                  fontSize: '11.5px',
+                  color: 'var(--dl-accent)',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
               >
                 {mod.author}
-              </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Описание */}
+          <p style={{ margin: 0, fontSize: '12px', color: 'var(--dv-text-secondary)', lineHeight: 1.48, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', flexGrow: 1 }}>
+            {mod.description}
+          </p>
+
+          <div style={{ height: '1px', background: 'var(--dl-border)' }} />
+
+          {/* Низ карточки: скачивания + действия */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }} onClick={(e) => e.stopPropagation()}>
+            <span className="dl-mono" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', color: 'var(--dv-text-muted)', fontWeight: 600 }}>
+              <i className="fa-solid fa-download" style={{ fontSize: '10px' }} />
+              {formatDownloads(mod.downloads)}
+            </span>
+
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              {mod.websiteUrl && (
+                <DvIconButton
+                  icon="fa-arrow-up-right-from-square"
+                  label={isRu ? 'Открыть в браузере' : 'Open in browser'}
+                  variant="ghost"
+                  size={28}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    window.electronAPI.openExternalLink(mod.websiteUrl);
+                  }}
+                />
+              )}
+              <DvButton
+                variant={isInstalled ? 'danger' : 'primary'}
+                size="sm"
+                icon={isInstalled ? 'fa-trash' : 'fa-download'}
+                loading={installingTarget === mod.slug}
+                onClick={() => handleInstallToggle(mod)}
+              >
+                {isInstalled ? t('mods_uninstall_btn') : t('mods_install_btn')}
+              </DvButton>
             </div>
           </div>
         </div>
-
-        <p style={{ margin: 0, fontSize: '12px', color: '#a1a1aa', lineHeight: 1.5, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', flexGrow: 1 }}>
-          {mod.description}
-        </p>
-
-        <div style={{ height: '1px', background: 'rgba(255, 255, 255, 0.05)' }}></div>
-
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }} onClick={(e) => e.stopPropagation()}>
-          <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: '#71717a', fontWeight: 600 }}>
-            <i className="fa-solid fa-download" style={{ fontSize: '9px' }}></i> 
-            {formatDownloads(mod.downloads)}
-          </span>
-
-          <div style={{ display: 'flex', gap: '6px' }}>
-            {mod.websiteUrl && (
-              <motion.button
-                whileHover={{ background: 'rgba(255, 255, 255, 0.1)' }}
-                whileTap={{ opacity: 0.85 }}
-                onClick={(e) => { e.stopPropagation(); window.electronAPI.openExternalLink(mod.websiteUrl); }}
-                style={{
-                  background: 'rgba(255, 255, 255, 0.05)',
-                  border: '1px solid rgba(255, 255, 255, 0.1)',
-                  color: '#a1a1aa',
-                  borderRadius: '11px',
-                  width: '32px',
-                  height: '32px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  transition: 'all 0.2s'
-                }}
-                title={lang === 'ru' ? 'Открыть в браузере' : 'Open in browser'}
-              >
-                <i className="fa-solid fa-arrow-up-right-from-square" style={{ fontSize: '11px' }}></i>
-              </motion.button>
-            )}
-
-            <motion.button 
-              whileHover={installingTarget !== mod.slug ? {  } : {}}
-              whileTap={installingTarget !== mod.slug ? { scale: 0.96 } : {}}
-              onClick={() => handleInstallToggle(mod)}
-              disabled={installingTarget === mod.slug}
-              style={{
-                ...actionButtonAccentStyle(isInstalled),
-                padding: '0 12px',
-                height: '32px',
-                fontSize: '10px'
-              }}
-            >
-              {installingTarget === mod.slug ? (
-                <i className="fa-solid fa-spinner fa-spin"></i>
-              ) : isInstalled ? (
-                <><i className="fa-solid fa-trash"></i> {t('mods_uninstall_btn')}</>
-              ) : (
-                <><i className="fa-solid fa-download"></i> {t('mods_install_btn')}</>
-              )}
-            </motion.button>
-          </div>
-        </div>
-      </div>
+      </dv-spotlight-card>
     );
   };
 
@@ -901,132 +786,83 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
     const localFile = getInstalledFileName(mod);
     const isInstalled = !!localFile;
     const isFav = favorites.some(f => f.id === mod.id && f.source === source && f.projectType === projectType);
-    
+
     return (
       <div
-        key={mod.project_id}
+        key={mod.project_id || mod.id}
+        onClick={() => handleOpenDetails(mod)}
+        className="dl-glass"
         style={{
-          background: 'rgba(10, 10, 16, 0.35)',
-          border: isInstalled 
-            ? '1px solid rgba(16, 185, 129, 0.25)' 
-            : '1px solid rgba(255, 255, 255, 0.07)',
-          borderRadius: '14px',
-          padding: '10px 18px',
+          padding: '10px 14px',
+          borderColor: isInstalled ? 'var(--dl-accent-border)' : 'var(--dl-border)',
           display: 'flex',
           alignItems: 'center',
-          gap: '14px',
-          transition: 'all 0.2s',
-          cursor: 'pointer'
-        }}
-        onClick={() => handleOpenDetails(mod)}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.background = 'rgba(255, 255, 255, 0.02)';
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.background = 'rgba(10, 10, 16, 0.35)';
+          gap: '12px',
+          cursor: 'pointer',
+          transition: 'border-color var(--dv-duration-fast) var(--dv-ease), background-color var(--dv-duration-fast) var(--dv-ease)',
         }}
       >
         {mod.icon_url ? (
-          <img src={mod.icon_url} alt={mod.title} style={{ width: '40px', height: '40px', borderRadius: '8px', objectFit: 'cover' }} />
+          <img src={mod.icon_url} alt={mod.title} style={{ width: '38px', height: '38px', borderRadius: 'var(--dv-radius-md)', objectFit: 'cover', flexShrink: 0 }} />
         ) : (
-          <div style={{ width: '40px', height: '40px', borderRadius: '8px', background: 'rgba(255,255,255,0.03)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '16px', color: '#71717a', border: '1px solid rgba(255,255,255,0.05)' }}>
-            <i className="fa-solid fa-puzzle-piece"></i>
+          <div style={{ width: '38px', height: '38px', borderRadius: 'var(--dv-radius-md)', background: 'var(--dl-glass-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '15px', color: 'var(--dv-text-muted)', border: '1px solid var(--dl-border)', flexShrink: 0 }}>
+            <i className="fa-solid fa-puzzle-piece" />
           </div>
         )}
 
-        <div style={{ flexGrow: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '2px' }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <h4 style={{ margin: 0, fontSize: '13px', fontWeight: 800, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '200px' }}>
+            <h4 style={{ margin: 0, fontSize: '13.5px', fontWeight: 700, color: 'var(--dv-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '240px' }}>
               {mod.title}
             </h4>
-            <span 
+            <button
+              type="button"
               onClick={(e) => handlePublisherClick(mod.author, e)}
-              style={{ fontSize: '10px', color: '#10b981', fontWeight: 700, cursor: 'pointer', textDecoration: 'underline' }}
-              onMouseEnter={e => e.currentTarget.style.color = '#34d399'}
-              onMouseLeave={e => e.currentTarget.style.color = '#10b981'}
+              style={{ background: 'transparent', border: 'none', padding: 0, fontSize: '11px', color: 'var(--dl-accent)', fontWeight: 600, cursor: 'pointer' }}
             >
               by {mod.author}
-            </span>
-            {isInstalled && (
-              <span style={{ 
-                fontSize: '8px', 
-                fontWeight: 800, 
-                background: localFile.endsWith('.disabled') ? 'rgba(245, 158, 11, 0.1)' : 'rgba(16, 185, 129, 0.1)', 
-                color: localFile.endsWith('.disabled') ? '#f59e0b' : '#10b981', 
-                padding: '1px 5px', 
-                borderRadius: '4px',
-                textTransform: 'uppercase'
-              }}>
-                {lang === 'ru' ? (localFile.endsWith('.disabled') ? 'Откл' : 'Уст') : (localFile.endsWith('.disabled') ? 'Off' : 'On')}
-              </span>
-            )}
+            </button>
+            {isInstalled && renderInstalledTag(localFile, true)}
           </div>
-          <p style={{ margin: 0, fontSize: '11px', color: '#a1a1aa', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          <p style={{ margin: '2px 0 0', fontSize: '11.5px', color: 'var(--dv-text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {mod.description}
           </p>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: '#71717a', fontWeight: 600, width: '65px', justifyContent: 'flex-end', flexShrink: 0 }}>
-          <i className="fa-solid fa-download" style={{ fontSize: '9px' }}></i> 
+        <span className="dl-mono" style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)', display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
+          <i className="fa-solid fa-download" style={{ fontSize: '10px' }} />
           {formatDownloads(mod.downloads)}
-        </div>
+        </span>
 
-        <div onClick={(e) => e.stopPropagation()} style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <motion.div
-            whileTap={{ opacity: 0.85 }}
+        <div onClick={(e) => e.stopPropagation()} style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+          <button
+            type="button"
             onClick={(e) => toggleFavorite(mod, e)}
-            style={{ color: isFav ? '#fbbf24' : '#71717a', cursor: 'pointer', fontSize: '14px', display: 'flex', alignItems: 'center' }}
+            style={{ background: 'transparent', border: 'none', color: isFav ? 'var(--dv-warning)' : 'var(--dv-text-muted)', cursor: 'pointer', fontSize: '13px', padding: '4px' }}
           >
-            <i className={isFav ? "fa-solid fa-star" : "fa-regular fa-star"}></i>
-          </motion.div>
-
-          <div style={{ display: 'flex', gap: '6px' }}>
-            {mod.websiteUrl && (
-              <motion.button
-                whileHover={{ background: 'rgba(255, 255, 255, 0.1)' }}
-                whileTap={{ opacity: 0.85 }}
-                onClick={(e) => { e.stopPropagation(); window.electronAPI.openExternalLink(mod.websiteUrl); }}
-                style={{
-                  background: 'rgba(255, 255, 255, 0.05)',
-                  border: '1px solid rgba(255, 255, 255, 0.1)',
-                  color: '#a1a1aa',
-                  borderRadius: '8px',
-                  width: '26px',
-                  height: '26px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  transition: 'all 0.2s'
-                }}
-                title={lang === 'ru' ? 'Открыть в браузере' : 'Open in browser'}
-              >
-                <i className="fa-solid fa-arrow-up-right-from-square" style={{ fontSize: '10px' }}></i>
-              </motion.button>
-            )}
-
-            <motion.button 
-              whileHover={installingTarget !== mod.slug ? {  } : {}}
-              whileTap={installingTarget !== mod.slug ? { scale: 0.96 } : {}}
-              onClick={() => handleInstallToggle(mod)}
-              disabled={installingTarget === mod.slug}
-              style={{
-                ...actionButtonAccentStyle(isInstalled),
-                padding: '0 10px',
-                height: '26px',
-                fontSize: '10px',
-                borderRadius: '8px'
+            <i className={isFav ? 'fa-solid fa-star' : 'fa-regular fa-star'} />
+          </button>
+          {mod.websiteUrl && (
+            <DvIconButton
+              icon="fa-arrow-up-right-from-square"
+              label={isRu ? 'Открыть в браузере' : 'Open in browser'}
+              variant="ghost"
+              size={28}
+              onClick={(e) => {
+                e.stopPropagation();
+                window.electronAPI.openExternalLink(mod.websiteUrl);
               }}
-            >
-              {installingTarget === mod.slug ? (
-                <i className="fa-solid fa-spinner fa-spin"></i>
-              ) : isInstalled ? (
-                <><i className="fa-solid fa-trash"></i></>
-              ) : (
-                <><i className="fa-solid fa-download"></i></>
-              )}
-            </motion.button>
-          </div>
+            />
+          )}
+          <DvIconButton
+            icon={installingTarget === mod.slug ? 'fa-circle-notch fa-spin' : (isInstalled ? 'fa-trash' : 'fa-download')}
+            label={isInstalled ? t('mods_uninstall_btn') : t('mods_install_btn')}
+            danger={isInstalled}
+            variant="secondary"
+            size={28}
+            disabled={installingTarget === mod.slug}
+            onClick={() => handleInstallToggle(mod)}
+          />
         </div>
       </div>
     );
@@ -1036,142 +872,114 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
     const localFile = getInstalledFileName(mod);
     const isInstalled = !!localFile;
     const isFav = favorites.some(f => f.id === mod.id && f.source === source && f.projectType === projectType);
-    
+
     return (
       <div
-        key={mod.project_id}
+        key={mod.project_id || mod.id}
+        onClick={() => handleOpenDetails(mod)}
+        className="dl-glass"
         style={{
-          background: 'rgba(10, 10, 16, 0.35)',
-          border: isInstalled 
-            ? '1px solid rgba(16, 185, 129, 0.25)' 
-            : '1px solid rgba(255, 255, 255, 0.07)',
-          borderRadius: '14px',
           padding: '12px',
+          borderColor: isInstalled ? 'var(--dl-accent-border)' : 'var(--dl-border)',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
           gap: '8px',
-          transition: 'all 0.2s',
           cursor: 'pointer',
           textAlign: 'center',
-          position: 'relative'
-        }}
-        onClick={() => handleOpenDetails(mod)}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.background = 'rgba(255, 255, 255, 0.02)';
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.background = 'rgba(10, 10, 16, 0.35)';
+          position: 'relative',
         }}
       >
         {isInstalled && (
-          <div style={{
-            position: 'absolute',
-            top: '8px',
-            right: '8px',
-            width: '6px',
-            height: '6px',
-            borderRadius: '50%',
-            background: localFile.endsWith('.disabled') ? '#f59e0b' : '#10b981',
-            boxShadow: `0 0 8px ${localFile.endsWith('.disabled') ? '#f59e0b' : '#10b981'}`
-          }} />
+          <div
+            style={{
+              position: 'absolute',
+              top: '9px',
+              right: '9px',
+              width: '7px',
+              height: '7px',
+              borderRadius: '50%',
+              background: localFile.endsWith('.disabled') ? 'var(--dv-warning)' : 'var(--dl-accent)',
+            }}
+          />
         )}
 
         {mod.icon_url ? (
-          <img src={mod.icon_url} alt={mod.title} style={{ width: '38px', height: '38px', borderRadius: '8px', objectFit: 'cover' }} />
+          <img src={mod.icon_url} alt={mod.title} style={{ width: '38px', height: '38px', borderRadius: 'var(--dv-radius-md)', objectFit: 'cover' }} />
         ) : (
-          <div style={{ width: '38px', height: '38px', borderRadius: '8px', background: 'rgba(255,255,255,0.03)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '14px', color: '#71717a', border: '1px solid rgba(255,255,255,0.05)' }}>
-            <i className="fa-solid fa-puzzle-piece"></i>
+          <div style={{ width: '38px', height: '38px', borderRadius: 'var(--dv-radius-md)', background: 'var(--dl-glass-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '14px', color: 'var(--dv-text-muted)', border: '1px solid var(--dl-border)' }}>
+            <i className="fa-solid fa-puzzle-piece" />
           </div>
         )}
 
-        <div style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '2px' }}>
-          <h4 style={{ margin: 0, fontSize: '11px', fontWeight: 800, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        <div style={{ width: '100%', minWidth: 0 }}>
+          <h4 style={{ margin: 0, fontSize: '12px', fontWeight: 700, color: 'var(--dv-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {mod.title}
           </h4>
-          <span 
+          <button
+            type="button"
             onClick={(e) => handlePublisherClick(mod.author, e)}
-            style={{ fontSize: '9px', color: '#71717a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', cursor: 'pointer', textDecoration: 'underline' }}
-            onMouseEnter={e => e.currentTarget.style.color = '#10b981'}
-            onMouseLeave={e => e.currentTarget.style.color = '#71717a'}
+            style={{ background: 'transparent', border: 'none', padding: 0, fontSize: '10.5px', color: 'var(--dv-text-muted)', cursor: 'pointer', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
           >
             {mod.author}
-          </span>
+          </button>
         </div>
 
-        <div 
-          onClick={(e) => e.stopPropagation()} 
-          style={{ 
-            display: 'flex', 
-            justifyContent: 'space-between', 
-            alignItems: 'center', 
-            width: '100%', 
-            marginTop: '4px',
-            background: 'rgba(0,0,0,0.15)',
-            padding: '4px 8px',
-            borderRadius: '6px',
-            boxSizing: 'border-box'
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            width: '100%',
+            marginTop: 'auto',
+            paddingTop: '6px',
+            borderTop: '1px solid var(--dl-border)',
           }}
         >
           <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-            <motion.div
-              whileTap={{ opacity: 0.85 }}
+            <button
+              type="button"
               onClick={(e) => toggleFavorite(mod, e)}
-              style={{ color: isFav ? '#fbbf24' : '#71717a', cursor: 'pointer', fontSize: '11px', display: 'flex', alignItems: 'center' }}
+              style={{ background: 'transparent', border: 'none', padding: 0, color: isFav ? 'var(--dv-warning)' : 'var(--dv-text-muted)', cursor: 'pointer', fontSize: '11px' }}
             >
-              <i className={isFav ? "fa-solid fa-star" : "fa-regular fa-star"}></i>
-            </motion.div>
-            <span style={{ display: 'flex', alignItems: 'center', gap: '3px', fontSize: '9px', color: '#71717a', fontWeight: 600 }}>
-              <i className="fa-solid fa-download" style={{ fontSize: '8px' }}></i> 
+              <i className={isFav ? 'fa-solid fa-star' : 'fa-regular fa-star'} />
+            </button>
+            <span className="dl-mono" style={{ fontSize: '10px', color: 'var(--dv-text-muted)' }}>
               {formatDownloads(mod.downloads)}
             </span>
           </div>
 
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
             {mod.websiteUrl && (
               <button
+                type="button"
                 onClick={(e) => { e.stopPropagation(); window.electronAPI.openExternalLink(mod.websiteUrl); }}
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  color: '#a1a1aa',
-                  cursor: 'pointer',
-                  fontSize: '10px',
-                  padding: 0,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  transition: 'color 0.2s'
-                }}
-                onMouseEnter={e => e.currentTarget.style.color = '#fff'}
-                onMouseLeave={e => e.currentTarget.style.color = '#a1a1aa'}
-                title={lang === 'ru' ? 'Открыть в браузере' : 'Open in browser'}
+                style={{ background: 'transparent', border: 'none', color: 'var(--dv-text-secondary)', cursor: 'pointer', fontSize: '11px', padding: 0 }}
+                title={isRu ? 'Открыть в браузере' : 'Open in browser'}
               >
-                <i className="fa-solid fa-arrow-up-right-from-square"></i>
+                <i className="fa-solid fa-arrow-up-right-from-square" />
               </button>
             )}
-
-            <button 
+            <button
+              type="button"
               disabled={installingTarget === mod.slug}
               onClick={() => handleInstallToggle(mod)}
               style={{
                 background: 'transparent',
                 border: 'none',
-                color: isInstalled ? '#f87171' : '#34d399',
+                color: isInstalled ? 'var(--dv-danger)' : 'var(--dl-accent)',
                 cursor: 'pointer',
-                fontSize: '10px',
+                fontSize: '11px',
                 padding: 0,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center'
               }}
             >
               {installingTarget === mod.slug ? (
-                <i className="fa-solid fa-spinner fa-spin" style={{ fontSize: '9px' }}></i>
+                <i className="fa-solid fa-circle-notch fa-spin" />
               ) : isInstalled ? (
-                <i className="fa-solid fa-trash" style={{ fontSize: '9px' }}></i>
+                <i className="fa-solid fa-trash" />
               ) : (
-                <i className="fa-solid fa-arrow-down" style={{ fontSize: '9px' }}></i>
+                <i className="fa-solid fa-download" />
               )}
             </button>
           </div>
@@ -1183,109 +991,75 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
   const renderSkeletons = (layout) => {
     if (layout === 'grid') {
       return Array.from({ length: 6 }).map((_, idx) => (
-        <div 
-          key={idx}
-          style={{
-            background: 'rgba(10, 10, 16, 0.35)',
-            border: '1px solid rgba(255, 255, 255, 0.07)',
-            borderRadius: '20px',
-            padding: '20px',
-            height: '165px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '12px',
-            boxSizing: 'border-box'
-          }}
-        >
-          <div style={{ display: 'flex', gap: '14px', alignItems: 'center' }}>
-            <div className="skeleton-shimmer" style={{ width: '48px', height: '48px', borderRadius: '12px' }} />
-            <div style={{ flexGrow: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
+        <GlassPanel key={idx} variant="subtle" padding="18px" style={{ height: '164px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+            <div className="skeleton-shimmer" style={{ width: '44px', height: '44px', borderRadius: 'var(--dv-radius-md)' }} />
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <div className="skeleton-shimmer" style={{ height: '14px', borderRadius: '4px', width: '70%' }} />
-              <div className="skeleton-shimmer" style={{ height: '10px', borderRadius: '3px', width: '40%' }} />
+              <div className="skeleton-shimmer" style={{ height: '10px', borderRadius: '4px', width: '45%' }} />
             </div>
           </div>
-          <div className="skeleton-shimmer" style={{ height: '12px', borderRadius: '3px', width: '100%', marginTop: '6px' }} />
-          <div className="skeleton-shimmer" style={{ height: '12px', borderRadius: '3px', width: '80%' }} />
-        </div>
+          <div className="skeleton-shimmer" style={{ height: '12px', borderRadius: '4px', width: '100%', marginTop: '4px' }} />
+          <div className="skeleton-shimmer" style={{ height: '12px', borderRadius: '4px', width: '78%' }} />
+        </GlassPanel>
       ));
     }
     if (layout === 'list') {
       return Array.from({ length: 4 }).map((_, idx) => (
-        <div 
-          key={idx}
-          style={{
-            background: 'rgba(10, 10, 16, 0.35)',
-            border: '1px solid rgba(255, 255, 255, 0.07)',
-            borderRadius: '14px',
-            padding: '10px 18px',
-            height: '62px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '14px',
-            boxSizing: 'border-box'
-          }}
-        >
-          <div className="skeleton-shimmer" style={{ width: '40px', height: '40px', borderRadius: '8px', flexShrink: 0 }} />
-          <div style={{ flexGrow: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <div className="skeleton-shimmer" style={{ height: '12px', borderRadius: '4px', width: '30%' }} />
-            <div className="skeleton-shimmer" style={{ height: '9px', borderRadius: '3px', width: '60%' }} />
+        <GlassPanel key={idx} variant="subtle" padding="10px 14px" style={{ height: '60px', display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div className="skeleton-shimmer" style={{ width: '38px', height: '38px', borderRadius: 'var(--dv-radius-md)', flexShrink: 0 }} />
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <div className="skeleton-shimmer" style={{ height: '12px', borderRadius: '4px', width: '32%' }} />
+            <div className="skeleton-shimmer" style={{ height: '9px', borderRadius: '4px', width: '62%' }} />
           </div>
-        </div>
+        </GlassPanel>
       ));
     }
     return Array.from({ length: 8 }).map((_, idx) => (
-      <div 
-        key={idx}
-        style={{
-          background: 'rgba(10, 10, 16, 0.35)',
-          border: '1px solid rgba(255, 255, 255, 0.07)',
-          borderRadius: '14px',
-          padding: '12px',
-          height: '110px',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          gap: '8px',
-          boxSizing: 'border-box'
-        }}
-      >
-        <div className="skeleton-shimmer" style={{ width: '38px', height: '38px', borderRadius: '8px' }} />
-        <div className="skeleton-shimmer" style={{ height: '10px', borderRadius: '3px', width: '80%' }} />
-        <div className="skeleton-shimmer" style={{ height: '8px', borderRadius: '3px', width: '50%' }} />
-      </div>
+      <GlassPanel key={idx} variant="subtle" padding="12px" style={{ height: '112px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
+        <div className="skeleton-shimmer" style={{ width: '38px', height: '38px', borderRadius: 'var(--dv-radius-md)' }} />
+        <div className="skeleton-shimmer" style={{ height: '10px', borderRadius: '4px', width: '78%' }} />
+        <div className="skeleton-shimmer" style={{ height: '8px', borderRadius: '4px', width: '50%' }} />
+      </GlassPanel>
     ));
   };
 
+  const pageTitle = selectedPublisher
+    ? `${isRu ? 'Автор' : 'Publisher'}: ${selectedPublisher}`
+    : source === 'curse'
+    ? t('tab_mods')
+    : projectType === 'mod'
+    ? (isRu ? 'Моды Modrinth' : 'Modrinth Mods')
+    : projectType === 'resourcepack'
+    ? t('mods_type_rp')
+    : t('mods_type_shaders');
+
+  const sortDropdownOptions = SORT_OPTIONS.map(opt => ({
+    value: opt.id,
+    label: t(opt.nameKey),
+    icon: opt.icon,
+  }));
+
+  const currentTypeLabel = projectType === 'mod'
+    ? (isRu ? 'мод' : 'mod')
+    : projectType === 'resourcepack'
+    ? (isRu ? 'ресурс-пак' : 'pack')
+    : (isRu ? 'шейдер' : 'shader');
+
   return (
-    <div style={{ height: '100%', width: '100%', color: '#fff', boxSizing: 'border-box', background: 'transparent' }}>
-      
-      {/* CSS Overrides */}
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, width: '100%' }} className="tab-enter">
       <style>{`
-        .custom-scrollbar::-webkit-scrollbar {
-          width: 5px;
-          height: 5px;
-        }
-        .custom-scrollbar::-webkit-scrollbar-track {
-          background: transparent;
-        }
-        .custom-scrollbar::-webkit-scrollbar-thumb {
-          background: rgba(255, 255, 255, 0.08);
-          border-radius: 99px;
-        }
-        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-          background: rgba(255, 255, 255, 0.15);
-        }
         .mod-desc-content img {
           max-width: 100%;
           height: auto !important;
-          border-radius: 12px;
+          border-radius: var(--dv-radius-md);
           margin: 12px 0;
           display: block;
         }
         .mod-desc-content a {
-          color: #3b82f6;
+          color: var(--dl-accent);
           text-decoration: none;
-          font-weight: 700;
+          font-weight: 600;
         }
         .mod-desc-content a:hover {
           text-decoration: underline;
@@ -1295,41 +1069,34 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
         }
         .mod-desc-content li {
           margin-bottom: 6px;
-          color: #e4e4e7;
+          color: var(--dv-text-secondary);
         }
         .skeleton-shimmer {
-          background: linear-gradient(90deg, rgba(255,255,255,0.01) 25%, rgba(255,255,255,0.05) 50%, rgba(255,255,255,0.01) 75%);
+          background: linear-gradient(90deg, rgba(255,255,255,0.02) 25%, rgba(255,255,255,0.07) 50%, rgba(255,255,255,0.02) 75%);
           background-size: 200% 100%;
-          animation: shimmer 1.6s infinite linear;
+          animation: dlShimmer 1.5s infinite linear;
         }
-        @keyframes shimmer {
+        @keyframes dlShimmer {
           0% { background-position: -200% 0; }
           100% { background-position: 200% 0; }
         }
       `}</style>
 
-      <AnimatePresence mode="wait">
-        {!selectedMod ? (
-          
-          /* ========================================================================= */
-          /* =========================== 1. MODS LIST PAGE =========================== */
-          /* ========================================================================= */
-          <motion.div 
-            key="list-page"
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -12 }}
-            transition={{ duration: 0.18 }}
-            style={glassPanelStyle}
-          >
-            {/* Header section with back button, title, search and main action */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexShrink: 0, flexWrap: 'wrap', gap: '16px' }}>
-              
-              {/* Title & Back Button */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                <motion.button 
-                  whileHover={{ background: 'rgba(255,255,255,0.06)' }}
-                  whileTap={{ opacity: 0.85 }}
+      {!selectedMod ? (
+        <>
+          <SectionHeader
+            title={pageTitle}
+            subtitle={
+              <span className="dl-mono">
+                {currentPack?.name} · {loader} {currentPack?.mcVersion} · {t('mods_installed')}: {installedMods.length}
+              </span>
+            }
+            actions={
+              <>
+                <DvButton
+                  variant="ghost"
+                  size="sm"
+                  icon="fa-arrow-left"
                   onClick={() => {
                     if (selectedPublisher) {
                       setSelectedPublisher(null);
@@ -1339,1167 +1106,624 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
                       onBack();
                     }
                   }}
-                  style={{ 
-                    width: '38px', 
-                    height: '38px', 
-                    borderRadius: '11px', 
-                    background: 'rgba(255,255,255,0.03)', 
-                    border: '1px solid rgba(255,255,255,0.07)', 
-                    color: '#fff', 
-                    cursor: 'pointer', 
-                    display: 'flex', 
-                    alignItems: 'center', 
-                    justifyContent: 'center', 
-                    fontSize: '13px'
+                >
+                  {isRu ? 'Назад' : 'Back'}
+                </DvButton>
+
+                <DvSegmented
+                  size="sm"
+                  value={source}
+                  onChange={(val) => {
+                    setSource(val);
+                    if (val === 'curse') setProjectType('mod');
+                    setMods([]);
+                    setPage(0);
                   }}
-                >
-                  <i className="fa-solid fa-arrow-left"></i>
-                </motion.button>
+                  items={[
+                    { id: 'curse', label: 'CurseForge', icon: 'fa-fire' },
+                    { id: 'modrinth', label: 'Modrinth', icon: 'fa-leaf' },
+                  ]}
+                />
 
-                <div>
-                  <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 900, textTransform: 'uppercase', letterSpacing: '1.6px' }}>
-                    {selectedPublisher 
-                      ? (lang === 'ru' ? `Автор: ${selectedPublisher}` : `Publisher: ${selectedPublisher}`)
-                      : (source === 'curse' 
-                        ? t('tab_mods') 
-                        : (projectType === 'mod' 
-                          ? (lang === 'ru' ? 'Моды Modrinth' : 'Modrinth Mods') 
-                          : (projectType === 'resourcepack' 
-                            ? t('mods_type_rp') 
-                            : t('mods_type_shaders'))))}
-                  </h2>
-                  <div style={{ display: 'flex', gap: '8px', fontSize: '10px', color: '#10b981', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '1px', marginTop: '2px' }}>
-                    <span>{t('mods_installed')}: {installedMods.length}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Source & Content Type selectors */}
-              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
-                {/* Source selection */}
-                <div style={{ display: 'flex', background: 'rgba(255, 255, 255, 0.03)', border: '1px solid rgba(255, 255, 255, 0.05)', borderRadius: '12px', padding: '3px' }}>
-                  <button
-                    onClick={() => {
-                      setSource('curse');
-                      setProjectType('mod');
-                      setMods([]);
-                      setPage(0);
-                    }}
-                    style={{
-                      padding: '6px 12px',
-                      background: source === 'curse' ? 'rgba(245, 158, 11, 0.15)' : 'transparent',
-                      color: source === 'curse' ? '#fbbf24' : '#a1a1aa',
-                      border: 'none',
-                      borderRadius: '9px',
-                      cursor: 'pointer',
-                      fontSize: '11px',
-                      fontWeight: 800,
-                      fontFamily: 'Montserrat',
-                      textTransform: 'uppercase',
-                      transition: '0.2s',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '5px'
-                    }}
-                  >
-                    <i className="fa-solid fa-fire" /> CurseForge
-                  </button>
-                  <button
-                    onClick={() => {
-                      setSource('modrinth');
-                      setMods([]);
-                      setPage(0);
-                    }}
-                    style={{
-                      padding: '6px 12px',
-                      background: source === 'modrinth' ? 'rgba(16, 185, 129, 0.15)' : 'transparent',
-                      color: source === 'modrinth' ? '#10b981' : '#a1a1aa',
-                      border: 'none',
-                      borderRadius: '9px',
-                      cursor: 'pointer',
-                      fontSize: '11px',
-                      fontWeight: 800,
-                      fontFamily: 'Montserrat',
-                      textTransform: 'uppercase',
-                      transition: '0.2s',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '5px'
-                    }}
-                  >
-                    <i className="fa-solid fa-leaf" /> Modrinth
-                  </button>
-                </div>
-
-                {/* Content Type selection */}
                 {source === 'modrinth' && (
-                  <div style={{ display: 'flex', background: 'rgba(255, 255, 255, 0.03)', border: '1px solid rgba(255, 255, 255, 0.05)', borderRadius: '12px', padding: '3px' }}>
-                    <button
-                      onClick={() => {
-                        setProjectType('mod');
-                        setMods([]);
-                        setPage(0);
-                      }}
-                      style={{
-                        padding: '6px 12px',
-                        background: projectType === 'mod' ? 'rgba(16, 185, 129, 0.15)' : 'transparent',
-                        color: projectType === 'mod' ? '#10b981' : '#a1a1aa',
-                        border: 'none',
-                        borderRadius: '9px',
-                        cursor: 'pointer',
-                        fontSize: '11px',
-                        fontWeight: 800,
-                        fontFamily: 'Montserrat',
-                        textTransform: 'uppercase',
-                        transition: '0.2s'
-                      }}
-                    >
-                      {t('mods_type_mods')}
-                    </button>
-                    <button
-                      onClick={() => {
-                        setProjectType('resourcepack');
-                        setMods([]);
-                        setPage(0);
-                      }}
-                      style={{
-                        padding: '6px 12px',
-                        background: projectType === 'resourcepack' ? 'rgba(16, 185, 129, 0.15)' : 'transparent',
-                        color: projectType === 'resourcepack' ? '#10b981' : '#a1a1aa',
-                        border: 'none',
-                        borderRadius: '9px',
-                        cursor: 'pointer',
-                        fontSize: '11px',
-                        fontWeight: 800,
-                        fontFamily: 'Montserrat',
-                        textTransform: 'uppercase',
-                        transition: '0.2s'
-                      }}
-                    >
-                      {lang === 'ru' ? 'Ресурспаки' : 'Packs'}
-                    </button>
-                    <button
-                      onClick={() => {
-                        setProjectType('shader');
-                        setMods([]);
-                        setPage(0);
-                      }}
-                      style={{
-                        padding: '6px 12px',
-                        background: projectType === 'shader' ? 'rgba(16, 185, 129, 0.15)' : 'transparent',
-                        color: projectType === 'shader' ? '#10b981' : '#a1a1aa',
-                        border: 'none',
-                        borderRadius: '9px',
-                        cursor: 'pointer',
-                        fontSize: '11px',
-                        fontWeight: 800,
-                        fontFamily: 'Montserrat',
-                        textTransform: 'uppercase',
-                        transition: '0.2s'
-                      }}
-                    >
-                      {t('mods_type_shaders')}
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Search input & Folder opener */}
-              <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
-                
-                {/* Search field */}
-                <div style={{ position: 'relative', width: '240px' }}>
-                  <i className="fa-solid fa-magnifying-glass" style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)', color: 'rgba(255,255,255,0.4)', fontSize: '13px' }}></i>
-                  <input 
-                    type="text" 
-                    placeholder={
-                      projectType === 'mod' 
-                        ? t('mods_search_placeholder') 
-                        : (projectType === 'resourcepack' 
-                          ? (lang === 'ru' ? 'Поиск ресурс-паков...' : 'Search resource packs...') 
-                          : (lang === 'ru' ? 'Поиск шейдеров...' : 'Search shaders...'))
-                    }
-                    value={search}
-                    onChange={(e) => {
-                      setSearch(e.target.value);
+                  <DvSegmented
+                    size="sm"
+                    value={projectType}
+                    onChange={(val) => {
+                      setProjectType(val);
                       setMods([]);
                       setPage(0);
                     }}
-                    style={{ 
-                      width: '100%', 
-                      padding: '10px 14px 10px 38px', 
-                      borderRadius: '13px', 
-                      background: 'rgba(255,255,255,0.05)', 
-                      border: '1px solid rgba(255,255,255,0.1)', 
-                      color: '#fff', 
-                      outline: 'none', 
-                      fontSize: '12px', 
-                      boxSizing: 'border-box',
-                      fontFamily: 'Montserrat',
-                      fontWeight: 600
-                    }}
-                    onFocus={(e) => {
-                      e.target.style.borderColor = '#10b981';
-                    }}
-                    onBlur={(e) => {
-                      e.target.style.borderColor = 'rgba(255,255,255,0.1)';
-                    }}
+                    items={[
+                      { id: 'mod', label: t('mods_type_mods') },
+                      { id: 'resourcepack', label: isRu ? 'Ресурспаки' : 'Packs' },
+                      { id: 'shader', label: t('mods_type_shaders') },
+                    ]}
                   />
-                  {search && (
-                    <i 
-                      className="fa-solid fa-circle-xmark" 
-                      onClick={() => {
-                        setSearch('');
-                        setMods([]);
-                        setPage(0);
-                      }}
-                      style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', color: '#71717a', cursor: 'pointer', fontSize: '13px' }}
+                )}
+
+                <DvIconButton
+                  icon="fa-list-check"
+                  label={isRu ? 'Установленные' : 'Installed'}
+                  variant="secondary"
+                  active={showSidebar}
+                  size={34}
+                  onClick={() => setShowSidebar(v => !v)}
+                />
+                <DvIconButton
+                  icon={refreshing ? 'fa-arrows-rotate fa-spin' : 'fa-arrows-rotate'}
+                  label={isRu ? 'Обновить' : 'Refresh'}
+                  variant="secondary"
+                  size={34}
+                  disabled={refreshing}
+                  onClick={handleRefresh}
+                />
+                <DvIconButton
+                  icon="fa-folder-open"
+                  label={isRu ? 'Открыть папку' : 'Open Folder'}
+                  variant="secondary"
+                  size={34}
+                  onClick={handleOpenFolder}
+                />
+              </>
+            }
+          />
+
+          <div style={{ display: 'flex', gap: '14px', flex: 1, minHeight: 0 }}>
+            {/* Левая колонка: фильтры и каталог */}
+            <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <GlassPanel variant="glass" padding="12px 14px" style={{ display: 'flex', flexDirection: 'column', gap: '10px', flexShrink: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                  <DvSearchInput
+                    value={search}
+                    onChange={(val) => {
+                      setSearch(val);
+                      setMods([]);
+                      setPage(0);
+                    }}
+                    placeholder={
+                      projectType === 'mod'
+                        ? t('mods_search_placeholder')
+                        : projectType === 'resourcepack'
+                        ? (isRu ? 'Поиск ресурс-паков...' : 'Search resource packs...')
+                        : (isRu ? 'Поиск шейдеров...' : 'Search shaders...')
+                    }
+                    width="240px"
+                  />
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <div style={{ width: '190px' }}>
+                      <DvSelect
+                        size="sm"
+                        value={sortBy}
+                        options={sortDropdownOptions}
+                        onChange={(val) => {
+                          setSortBy(val);
+                          setMods([]);
+                          setPage(0);
+                        }}
+                      />
+                    </div>
+
+                    <DvSegmented
+                      size="sm"
+                      value={layoutMode}
+                      onChange={setLayoutMode}
+                      items={[
+                        { id: 'grid', label: '', icon: 'fa-grip' },
+                        { id: 'list', label: '', icon: 'fa-list' },
+                        { id: 'compact', label: '', icon: 'fa-table-cells' },
+                      ]}
                     />
-                  )}
+                  </div>
                 </div>
 
-                {/* Sidebar Toggle Action */}
-                <motion.button 
-                  whileHover={{ background: 'rgba(255, 255, 255, 0.06)' }}
-                  whileTap={{ opacity: 0.85 }}
-                  onClick={() => setShowSidebar(!showSidebar)}
-                  style={secondaryButtonStyle}
-                >
-                  <i className={`fa-solid ${showSidebar ? 'fa-square-check' : 'fa-list-check'}`} style={{ color: showSidebar ? '#10b981' : '#a1a1aa' }}></i>
-                  {lang === 'ru' ? 'Установленные' : 'Installed'}
-                </motion.button>
-
-                {/* Refresh Action */}
-                <motion.button 
-                  whileHover={{ background: 'rgba(255, 255, 255, 0.06)' }}
-                  whileTap={{ opacity: 0.85 }}
-                  onClick={handleRefresh}
-                  disabled={refreshing}
-                  style={secondaryButtonStyle}
-                >
-                  <i className={`fa-solid fa-rotate ${refreshing ? 'fa-spin' : ''}`} style={{ color: '#10b981' }}></i>
-                  {lang === 'ru' ? 'Обновить' : 'Refresh'}
-                </motion.button>
-
-                {/* Open Folder Action */}
-                <motion.button 
-                  whileHover={{ background: 'rgba(255, 255, 255, 0.06)' }}
-                  whileTap={{ opacity: 0.85 }}
-                  onClick={handleOpenFolder}
-                  style={secondaryButtonStyle}
-                >
-                  <i className="fa-regular fa-folder-open" style={{ color: '#34d399' }}></i>
-                  {lang === 'ru' ? 'Открыть Папку' : 'Open Folder'}
-                </motion.button>
-              </div>
-
-            </div>
-
-            {/* Split Columns Layout Container */}
-            <div style={{ display: 'flex', flexGrow: 1, overflow: 'hidden', minHeight: 0 }}>
-              
-              {/* Left Column: Browsing & Results (takes ~75%) */}
-              <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, overflow: 'hidden', minWidth: 0 }}>
-                
-                {/* Categories horizontal filter list */}
-                <div className="custom-scrollbar" style={{ 
-                  display: 'flex', 
-                  gap: '8px', 
-                  overflowX: 'auto', 
-                  paddingBottom: '10px', 
-                  marginBottom: '16px', 
-                  flexShrink: 0 
-                }}>
+                {/* Категории */}
+                <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '2px' }}>
                   {CATEGORIES.map(cat => {
                     const isActive = activeCategory === cat.id;
                     return (
                       <button
                         key={cat.id}
+                        type="button"
                         onClick={() => {
                           setActiveCategory(cat.id);
                           setMods([]);
                           setPage(0);
                         }}
                         style={{
-                          padding: '8px 14px',
-                          borderRadius: '11px',
-                          border: isActive ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid rgba(255, 255, 255, 0.05)',
-                          background: isActive ? 'rgba(16, 185, 129, 0.1)' : 'rgba(255, 255, 255, 0.02)',
-                          color: isActive ? '#34d399' : '#a1a1aa',
-                          fontWeight: 800,
-                          fontSize: '11px',
-                          fontFamily: 'Montserrat',
-                          textTransform: 'uppercase',
-                          letterSpacing: '1px',
+                          padding: '5px 11px',
+                          borderRadius: 'var(--dv-radius-md)',
+                          border: isActive ? '1px solid var(--dl-accent-border)' : '1px solid var(--dl-border)',
+                          background: isActive ? 'var(--dl-accent-soft)' : 'transparent',
+                          color: isActive ? 'var(--dl-accent)' : 'var(--dv-text-secondary)',
+                          fontWeight: 600,
+                          fontSize: '11.5px',
                           cursor: 'pointer',
-                          display: 'flex',
+                          display: 'inline-flex',
                           alignItems: 'center',
-                          gap: '8px',
+                          gap: '6px',
                           whiteSpace: 'nowrap',
-                          transition: 'all 0.15s'
+                          flexShrink: 0,
                         }}
                       >
-                        <i className={`fa-solid ${cat.icon}`} style={{ fontSize: '10px' }}></i>
+                        <i className={`fa-solid ${cat.icon}`} style={{ fontSize: '10px' }} />
                         {t(cat.nameKey)}
                       </button>
                     );
                   })}
                 </div>
+              </GlassPanel>
 
-                {/* Sort Bar control strip */}
-                <div style={{ 
-                  display: 'flex', 
-                  alignItems: 'center', 
-                  justifyContent: 'space-between', 
-                  flexWrap: 'wrap',
-                  gap: '12px',
-                  background: 'rgba(255, 255, 255, 0.02)', 
-                  border: '1px solid rgba(255, 255, 255, 0.05)', 
-                  borderRadius: '13px', 
-                  padding: '8px 16px', 
-                  marginBottom: '18px', 
-                  flexShrink: 0 
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: '10px', color: '#71717a', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '1px', whiteSpace: 'nowrap' }}>
-                      {lang === 'ru' ? 'Сортировка по:' : 'Sort by:'}
-                    </span>
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                      {SORT_OPTIONS.map(opt => {
-                        const isSelected = sortBy === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            onClick={() => {
-                              setSortBy(opt.id);
-                              setMods([]);
-                              setPage(0);
-                            }}
-                            style={{
-                              padding: '6px 12px',
-                              borderRadius: '8px',
-                              border: 'none',
-                              background: isSelected ? 'rgba(16, 185, 129, 0.08)' : 'transparent',
-                              color: isSelected ? '#10b981' : '#a1a1aa',
-                              cursor: 'pointer',
-                              fontWeight: 800,
-                              fontSize: '11px',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '6px',
-                              transition: 'all 0.15s',
-                              border: isSelected ? '1px solid rgba(16, 185, 129, 0.15)' : '1px solid transparent'
-                            }}
-                          >
-                            <i className={`fa-solid ${opt.icon}`} style={{ fontSize: '10px' }}></i>
-                            {t(opt.nameKey)}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Layout Mode Toggles */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ fontSize: '10px', color: '#71717a', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '1px' }}>
-                      {lang === 'ru' ? 'Вид:' : 'View:'}
-                    </span>
-                    <div style={{ display: 'flex', background: 'rgba(255, 255, 255, 0.03)', border: '1px solid rgba(255, 255, 255, 0.05)', borderRadius: '10px', padding: '2px' }}>
-                      {[
-                        { id: 'grid', icon: 'fa-grip' },
-                        { id: 'list', icon: 'fa-list' },
-                        { id: 'compact', icon: 'fa-table-cells' }
-                      ].map(mode => {
-                        const isSelected = layoutMode === mode.id;
-                        return (
-                          <button
-                            key={mode.id}
-                            onClick={() => setLayoutMode(mode.id)}
-                            style={{
-                              padding: '5px 10px',
-                              borderRadius: '7px',
-                              border: 'none',
-                              background: isSelected ? 'rgba(16, 185, 129, 0.15)' : 'transparent',
-                              color: isSelected ? '#10b981' : '#71717a',
-                              cursor: 'pointer',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              transition: 'all 0.2s'
-                            }}
-                            title={mode.id === 'grid' ? (lang === 'ru' ? 'Сетка' : 'Grid') : mode.id === 'list' ? (lang === 'ru' ? 'Список' : 'List') : (lang === 'ru' ? 'Компактный' : 'Compact')}
-                          >
-                            <i className={`fa-solid ${mode.icon}`} style={{ fontSize: '12px' }}></i>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Mods catalog scrollable container */}
-                <div ref={catalogScrollRef} className="custom-scrollbar" style={{ flexGrow: 1, overflowY: 'auto', paddingBottom: '16px', paddingRight: '4px' }}>
-                  {error && (
-                    <div style={{ background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.15)', padding: '14px 18px', borderRadius: '13px', color: '#f87171', marginBottom: '20px', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <i className="fa-solid fa-circle-exclamation"></i>
-                      <span>{error}</span>
-                    </div>
-                  )}
-
-                  {/* Conditional catalog layouts */}
-                  {layoutMode === 'grid' && (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: '20px' }}>
-                      {mods.map(mod => renderGridCard(mod))}
-                      {loading && renderSkeletons('grid')}
-                    </div>
-                  )}
-
-                  {layoutMode === 'list' && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                      {mods.map(mod => renderListCard(mod))}
-                      {loading && renderSkeletons('list')}
-                    </div>
-                  )}
-
-                  {layoutMode === 'compact' && (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: '12px' }}>
-                      {mods.map(mod => renderCompactCard(mod))}
-                      {loading && renderSkeletons('compact')}
-                    </div>
-                  )}
-
-                  {/* Load More Button */}
-                  {!loading && mods.length > 0 && mods.length % 12 === 0 && (
-                    <div style={{ display: 'flex', justifyContent: 'center', marginTop: '24px' }}>
-                      <motion.button 
-                        whileHover={{ background: 'rgba(255,255,255,0.06)' }}
-                        whileTap={{ opacity: 0.85 }}
-                        onClick={() => searchMods(true)}
-                        style={secondaryButtonStyle}
-                      >
-                        {lang === 'ru' ? 'Загрузить ещё' : 'Load More'}
-                      </motion.button>
-                    </div>
-                  )}
-
-                  {/* Empty state */}
-                  {!loading && mods.length === 0 && !error && (
-                    <div style={{ textAlign: 'center', padding: '60px 40px', color: '#71717a' }}>
-                      <i className="fa-solid fa-ghost" style={{ fontSize: '36px', marginBottom: '12px', opacity: 0.3 }}></i>
-                      <h3 style={{ fontSize: '15px', fontWeight: 800, color: '#a1a1aa', margin: '0 0 4px' }}>
-                        {lang === 'ru' ? 'Ничего не найдено' : 'Nothing found'}
-                      </h3>
-                      <p style={{ fontSize: '12px', margin: 0 }}>
-                        {lang === 'ru' 
-                          ? 'Попробуйте изменить поисковый запрос или фильтр категории.'
-                          : 'Try changing the search query or category filter.'}
-                      </p>
-                    </div>
-                  )}
-
-                </div>
-
-              </div>
-
-              {/* Right Column: Installed Mods Sidebar */}
-              <AnimatePresence>
-                {showSidebar && (
-                  <motion.div
-                    initial={{ width: 0, opacity: 0, marginLeft: 0 }}
-                    animate={{ width: 240, opacity: 1, marginLeft: 20 }}
-                    exit={{ width: 0, opacity: 0, marginLeft: 0 }}
-                    transition={{ type: 'spring', stiffness: 300, damping: 30 }}
-                    style={{
-                      flexShrink: 0,
-                      background: 'rgba(10, 10, 16, 0.25)',
-                      border: '1px solid rgba(255, 255, 255, 0.05)',
-                      borderRadius: '16px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      overflow: 'hidden',
-                      padding: '16px',
-                      boxSizing: 'border-box'
-                    }}
-                  >
-                    <div style={{ width: '208px', display: 'flex', flexDirection: 'column', height: '100%' }}>
-                      {/* Sidebar Header */}
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                        <span style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '1px', color: '#10b981' }}>
-                          {projectType === 'mod' 
-                            ? (lang === 'ru' ? 'Установлено модов' : 'Installed Mods')
-                            : projectType === 'resourcepack'
-                              ? (lang === 'ru' ? 'Ресурс-паки' : 'Resource Packs')
-                              : (lang === 'ru' ? 'Шейдеры' : 'Shaders')
-                          }
-                        </span>
-                        <span style={{ fontSize: '10px', background: 'rgba(16, 185, 129, 0.1)', color: '#10b981', border: '1px solid rgba(16, 185, 129, 0.2)', padding: '2px 8px', borderRadius: '99px', fontWeight: 800 }}>
-                          {installedMods.length}
-                        </span>
-                      </div>
-
-                      {/* Sidebar Search Filter */}
-                      <div style={{ position: 'relative', marginBottom: '12px' }}>
-                        <i className="fa-solid fa-magnifying-glass" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'rgba(255,255,255,0.4)', fontSize: '11px' }}></i>
-                        <input 
-                          type="text" 
-                          placeholder={lang === 'ru' ? 'Поиск в установленных...' : 'Filter installed...'}
-                          value={sidebarSearch}
-                          onChange={(e) => setSidebarSearch(e.target.value)}
-                          style={{ 
-                            width: '100%', 
-                            padding: '8px 10px 8px 28px', 
-                            borderRadius: '10px', 
-                            background: 'rgba(255,255,255,0.03)', 
-                            border: '1px solid rgba(255,255,255,0.07)', 
-                            color: '#fff', 
-                            outline: 'none', 
-                            fontSize: '11px', 
-                            boxSizing: 'border-box',
-                            fontFamily: 'Montserrat',
-                            fontWeight: 600
-                          }}
-                          onFocus={(e) => e.target.style.borderColor = '#10b981'}
-                          onBlur={(e) => e.target.style.borderColor = 'rgba(255,255,255,0.07)'}
-                        />
-                        {sidebarSearch && (
-                          <i 
-                            className="fa-solid fa-circle-xmark" 
-                            onClick={() => setSidebarSearch('')}
-                            style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', color: '#71717a', cursor: 'pointer', fontSize: '11px' }}
-                          />
-                        )}
-                      </div>
-
-                      {/* Sidebar Mod List Container */}
-                      <div className="custom-scrollbar" style={{ flexGrow: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px', paddingRight: '2px' }}>
-                        {installedMods
-                          .filter(fileName => {
-                            if (!sidebarSearch.trim()) return true;
-                            const searchLower = sidebarSearch.toLowerCase();
-                            const info = getFriendlyModInfo(fileName);
-                            return fileName.toLowerCase().includes(searchLower) || info.title.toLowerCase().includes(searchLower);
-                          })
-                          .map(fileName => {
-                            const isEnabled = !fileName.toLowerCase().endsWith('.disabled');
-                            const info = getFriendlyModInfo(fileName);
-                            
-                            return (
-                              <div 
-                                key={fileName}
-                                onClick={() => handleInstalledModClick(fileName)}
-                                style={{ 
-                                  display: 'flex', 
-                                  alignItems: 'center', 
-                                  gap: '10px', 
-                                  padding: '8px 10px', 
-                                  borderRadius: '10px', 
-                                  background: isEnabled ? 'rgba(255, 255, 255, 0.02)' : 'rgba(255, 255, 255, 0.01)',
-                                  border: isEnabled ? '1px solid rgba(255, 255, 255, 0.05)' : '1px solid rgba(255, 255, 255, 0.02)',
-                                  opacity: isEnabled ? 1 : 0.65,
-                                  transition: 'opacity 0.2s, background 0.2s, border-color 0.2s',
-                                  cursor: 'pointer'
-                                }}
-                                onMouseEnter={e => {
-                                  e.currentTarget.style.background = 'rgba(255, 255, 255, 0.06)';
-                                  e.currentTarget.style.borderColor = 'rgba(16, 185, 129, 0.2)';
-                                }}
-                                onMouseLeave={e => {
-                                  e.currentTarget.style.background = isEnabled ? 'rgba(255, 255, 255, 0.02)' : 'rgba(255, 255, 255, 0.01)';
-                                  e.currentTarget.style.borderColor = isEnabled ? 'rgba(255, 255, 255, 0.05)' : 'rgba(255, 255, 255, 0.02)';
-                                }}
-                              >
-                                {/* Status Checkbox toggle */}
-                                <div 
-                                  onClick={(e) => { e.stopPropagation(); handleToggleMod(fileName); }}
-                                  style={{ cursor: 'pointer', color: isEnabled ? '#10b981' : '#71717a', fontSize: '14px', display: 'flex', alignItems: 'center' }}
-                                >
-                                  <i className={`fa-solid ${isEnabled ? 'fa-square-check' : 'fa-square'}`}></i>
-                                </div>
-
-                                {/* Mod Icon */}
-                                {info.icon_url ? (
-                                  <img src={info.icon_url} alt={info.title} style={{ width: '28px', height: '28px', borderRadius: '6px', objectFit: 'cover' }} />
-                                ) : (
-                                  <div style={{ width: '28px', height: '28px', borderRadius: '6px', background: 'rgba(255,255,255,0.03)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px', color: '#71717a', border: '1px solid rgba(255,255,255,0.05)' }}>
-                                    <i className="fa-solid fa-puzzle-piece"></i>
-                                  </div>
-                                )}
-
-                                {/* Text Details */}
-                                <div style={{ flexGrow: 1, minWidth: 0 }}>
-                                  <div 
-                                    style={{ fontSize: '11px', fontWeight: 800, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                                    title={info.title}
-                                  >
-                                    {info.title}
-                                  </div>
-                                  <div 
-                                    style={{ fontSize: '9px', color: '#71717a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontFamily: 'monospace' }}
-                                    title={fileName}
-                                  >
-                                    {fileName}
-                                  </div>
-                                </div>
-
-                                {/* Delete Button */}
-                                <button 
-                                  onClick={(e) => { e.stopPropagation(); handleDeleteMod(fileName); }}
-                                  style={{
-                                    background: 'transparent',
-                                    border: 'none',
-                                    color: '#71717a',
-                                    cursor: 'pointer',
-                                    fontSize: '11px',
-                                    padding: '4px',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    transition: 'color 0.2s'
-                                  }}
-                                  onMouseEnter={(e) => e.currentTarget.style.color = '#ef4444'}
-                                  onMouseLeave={(e) => e.currentTarget.style.color = '#71717a'}
-                                >
-                                  <i className="fa-regular fa-trash-can"></i>
-                                </button>
-                              </div>
-                            );
-                          })
-                        }
-
-                        {installedMods.length === 0 && (
-                          <div style={{ textAlign: 'center', padding: '30px 10px', color: '#71717a' }}>
-                            <i className="fa-solid fa-info-circle" style={{ fontSize: '18px', marginBottom: '6px', opacity: 0.3 }}></i>
-                            <div style={{ fontSize: '11px' }}>
-                              {lang === 'ru' ? 'Нет установленных файлов' : 'No files installed'}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </motion.div>
+              {/* Сетка/список модов */}
+              <div ref={catalogScrollRef} style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: '4px' }}>
+                {error && (
+                  <GlassPanel variant="subtle" padding="12px 16px" style={{ marginBottom: '12px', borderColor: 'rgba(255, 85, 85, 0.35)', color: 'var(--dv-danger)', fontSize: '12.5px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <i className="fa-solid fa-circle-exclamation" />
+                    <span>{error}</span>
+                  </GlassPanel>
                 )}
-              </AnimatePresence>
 
-            </div>
-          </motion.div>
-        ) : (
-          
-          /* ========================================================================= */
-          /* ======================== 2. SPECIFIC MOD DETAILS ======================== */
-          /* ========================================================================= */
-          <motion.div
-            key="details-page"
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -12 }}
-            transition={{ duration: 0.18 }}
-            style={glassPanelStyle}
-          >
-            {/* Header bar back redirection details */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px', marginBottom: '20px', flexShrink: 0 }}>
-              <motion.button 
-                whileHover={{ background: 'rgba(255,255,255,0.06)' }}
-                whileTap={{ opacity: 0.85 }}
-                onClick={() => { setSelectedMod(null); setSelectedModData(null); }}
-                style={{ 
-                  width: '38px', 
-                  height: '38px', 
-                  borderRadius: '11px', 
-                  background: 'rgba(255,255,255,0.03)', 
-                  border: '1px solid rgba(255,255,255,0.07)', 
-                  color: '#fff', 
-                  cursor: 'pointer', 
-                  display: 'flex', 
-                  alignItems: 'center', 
-                  justifyContent: 'center', 
-                  fontSize: '13px'
-                }}
-              >
-                <i className="fa-solid fa-arrow-left"></i>
-              </motion.button>
-              <span style={{ fontSize: '12px', fontWeight: 800, color: '#a1a1aa', textTransform: 'uppercase', letterSpacing: '1px' }}>
-                {lang === 'ru' ? 'Назад к списку модов' : 'Back to mods list'}
-              </span>
+                {layoutMode === 'grid' && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(248px, 1fr))', gap: '12px' }}>
+                    {mods.map(mod => renderGridCard(mod))}
+                    {loading && renderSkeletons('grid')}
+                  </div>
+                )}
+
+                {layoutMode === 'list' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {mods.map(mod => renderListCard(mod))}
+                    {loading && renderSkeletons('list')}
+                  </div>
+                )}
+
+                {layoutMode === 'compact' && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(168px, 1fr))', gap: '10px' }}>
+                    {mods.map(mod => renderCompactCard(mod))}
+                    {loading && renderSkeletons('compact')}
+                  </div>
+                )}
+
+                {!loading && mods.length > 0 && mods.length % 12 === 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'center', marginTop: '18px', paddingBottom: '10px' }}>
+                    <DvButton variant="secondary" icon="fa-plus" onClick={() => searchMods(true)}>
+                      {isRu ? 'Загрузить ещё' : 'Load More'}
+                    </DvButton>
+                  </div>
+                )}
+
+                {!loading && mods.length === 0 && !error && (
+                  <GlassPanel variant="glass" padding="32px" style={{ textAlign: 'center', maxWidth: '380px', margin: '36px auto', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
+                    <i className="fa-solid fa-ghost" style={{ fontSize: '28px', color: 'var(--dv-text-muted)' }} />
+                    <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
+                      {isRu ? 'Ничего не найдено' : 'Nothing found'}
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--dv-text-muted)' }}>
+                      {isRu
+                        ? 'Попробуйте изменить поисковый запрос или фильтр категории.'
+                        : 'Try changing the search query or category filter.'}
+                    </div>
+                  </GlassPanel>
+                )}
+              </div>
             </div>
 
-            {detailsLoading ? (
-              <div style={{ flexGrow: 1, display: 'flex', justifyContent: 'center', alignItems: 'center', color: '#10b981' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
-                  <i className="fa-solid fa-circle-notch fa-spin" style={{ fontSize: '36px' }}></i>
-                  <span style={{ fontSize: '13px', color: '#a1a1aa', fontWeight: 600 }}>
-                    {lang === 'ru' ? 'Загрузка деталей мода...' : 'Loading mod details...'}
+            {/* Правая колонка: установленные файлы */}
+            {showSidebar && (
+              <GlassPanel variant="glass" padding="14px" style={{ width: '256px', flexShrink: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
+                    {projectType === 'mod'
+                      ? (isRu ? 'Установлено модов' : 'Installed Mods')
+                      : projectType === 'resourcepack'
+                      ? (isRu ? 'Ресурс-паки' : 'Resource Packs')
+                      : (isRu ? 'Шейдеры' : 'Shaders')}
+                  </span>
+                  <span className="dl-mono" style={{ fontSize: '11px', background: 'var(--dl-accent-soft)', color: 'var(--dl-accent)', border: '1px solid var(--dl-accent-border)', padding: '2px 8px', borderRadius: 'var(--dv-radius-sm)', fontWeight: 700 }}>
+                    {installedMods.length}
                   </span>
                 </div>
-              </div>
-            ) : selectedModData ? (
-              <div className="custom-scrollbar" style={{ flexGrow: 1, display: 'flex', flexDirection: 'column', overflowY: 'auto', gap: '20px', paddingRight: '4px' }}>
-                
-                {/* Hero Info Card section: border-radius: 20px */}
-                <div style={{ 
-                  display: 'flex', 
-                  gap: '24px', 
-                  alignItems: 'center', 
-                  background: 'rgba(10, 10, 16, 0.45)', 
-                  border: '1px solid rgba(255,255,255,0.07)', 
-                  padding: '24px', 
-                  borderRadius: '20px', 
-                  flexWrap: 'wrap'
-                }}>
-                  {selectedModData.icon_url ? (
-                    <img src={selectedModData.icon_url} alt={selectedModData.title} style={{ width: '80px', height: '80px', borderRadius: '16px', objectFit: 'cover' }} />
-                  ) : (
-                    <div style={{ width: '80px', height: '80px', borderRadius: '16px', background: 'rgba(255,255,255,0.03)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '32px', color: '#71717a', border: '1px solid rgba(255,255,255,0.05)' }}>
-                      <i className="fa-solid fa-puzzle-piece"></i>
-                    </div>
-                  )}
 
-                  <div style={{ flexGrow: 1, minWidth: 200 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                      <h2 style={{ margin: 0, fontSize: '22px', fontWeight: 900, color: '#fff' }}>
-                        {selectedModData.title}
-                      </h2>
-                      <motion.button
-                        whileTap={{ opacity: 0.85 }}
-                        onClick={(e) => toggleFavorite(selectedModData, e)}
-                        style={{
-                          background: 'rgba(255, 255, 255, 0.03)',
-                          border: '1px solid rgba(255, 255, 255, 0.07)',
-                          color: favorites.some(f => f.id === selectedModData.id && f.source === source && f.projectType === projectType) ? '#fbbf24' : '#a1a1aa',
-                          borderRadius: '8px',
-                          padding: '6px 10px',
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          fontSize: '11px',
-                          fontWeight: 700,
-                          fontFamily: 'Montserrat',
-                          textTransform: 'uppercase'
-                        }}
-                      >
-                        <i className={favorites.some(f => f.id === selectedModData.id && f.source === source && f.projectType === projectType) ? "fa-solid fa-star" : "fa-regular fa-star"}></i>
-                        {favorites.some(f => f.id === selectedModData.id && f.source === source && f.projectType === projectType) ? (lang === 'ru' ? 'В избранном' : 'In Favorites') : (lang === 'ru' ? 'В избранное' : 'Add Favorite')}
-                      </motion.button>
-                      {selectedModData.websiteUrl && (
-                        <motion.button
-                          whileTap={{ opacity: 0.85 }}
-                          onClick={() => window.electronAPI.openExternalLink(selectedModData.websiteUrl)}
-                          style={{
-                            background: 'rgba(255, 255, 255, 0.03)',
-                            border: '1px solid rgba(255, 255, 255, 0.07)',
-                            color: '#a1a1aa',
-                            borderRadius: '8px',
-                            padding: '6px 10px',
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            fontFamily: 'Montserrat',
-                            textTransform: 'uppercase'
-                          }}
-                        >
-                          <i className="fa-solid fa-arrow-up-right-from-square"></i>
-                          {lang === 'ru' ? 'В браузере' : 'In Browser'}
-                        </motion.button>
-                      )}
-                    </div>
-                    <div style={{ margin: '6px 0 0', fontSize: '13px', color: '#71717a', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                      <span 
-                        onClick={(e) => handlePublisherClick(selectedMod?.author || selectedModData?.author, e)}
-                        style={{ color: '#10b981', fontWeight: 800, cursor: 'pointer', textDecoration: 'underline' }}
-                        onMouseEnter={e => e.currentTarget.style.color = '#34d399'}
-                        onMouseLeave={e => e.currentTarget.style.color = '#10b981'}
-                      >
-                        <i className="fa-solid fa-user" style={{ marginRight: '6px', fontSize: '11px' }}></i>
-                        {selectedMod?.author || selectedModData?.author || (lang === 'ru' ? 'Разработчик' : 'Author')}
-                      </span>
-                      <span>•</span>
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#a1a1aa', fontWeight: 600 }}>
-                        <i className="fa-solid fa-download" style={{ fontSize: '11px' }}></i> 
-                        {selectedModData.downloads?.toLocaleString()} {t('mods_downloads')}
-                      </span>
-                    </div>
-                  </div>
+                <DvSearchInput
+                  value={sidebarSearch}
+                  onChange={setSidebarSearch}
+                  placeholder={isRu ? 'Фильтр файлов...' : 'Filter installed...'}
+                  width="100%"
+                />
 
-                  {/* Large Hero Action Button */}
-                  <motion.button 
-                    whileHover={installingTarget !== selectedModData.slug ? {  } : {}}
-                    whileTap={installingTarget !== selectedModData.slug ? { scale: 0.96 } : {}}
-                    onClick={() => handleInstallToggle(selectedModData)}
-                    disabled={installingTarget === selectedModData.slug}
-                    style={{
-                      ...actionButtonAccentStyle(!!getInstalledFileName(selectedModData)),
-                      padding: '14px 28px',
-                      fontSize: '12px'
-                    }}
-                  >
-                    {installingTarget === selectedModData.slug ? (
-                      <><i className="fa-solid fa-circle-notch fa-spin"></i> {lang === 'ru' ? 'Обработка' : 'Processing'}</>
-                    ) : getInstalledFileName(selectedModData) ? (
-                      <><i className="fa-solid fa-trash"></i> {t('mods_uninstall_btn')} {projectType === 'mod' ? (lang === 'ru' ? 'модификацию' : 'mod') : (projectType === 'resourcepack' ? (lang === 'ru' ? 'ресурс-пак' : 'pack') : (lang === 'ru' ? 'шейдер' : 'shader'))}</>
-                    ) : (
-                      <><i className="fa-solid fa-download"></i> {t('mods_install_btn')} {projectType === 'mod' ? (lang === 'ru' ? 'мод' : 'mod') : (projectType === 'resourcepack' ? (lang === 'ru' ? 'ресурс-пак' : 'pack') : (lang === 'ru' ? 'шейдер' : 'shader'))}</>
-                    )}
-                  </motion.button>
-                </div>
+                <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px', paddingRight: '2px' }}>
+                  {installedMods
+                    .filter(fileName => {
+                      if (!sidebarSearch.trim()) return true;
+                      const searchLower = sidebarSearch.toLowerCase();
+                      const info = getFriendlyModInfo(fileName);
+                      return fileName.toLowerCase().includes(searchLower) || info.title.toLowerCase().includes(searchLower);
+                    })
+                    .map(fileName => {
+                      const isEnabled = !fileName.toLowerCase().endsWith('.disabled');
+                      const info = getFriendlyModInfo(fileName);
 
-                {/* Main Unified Tabs Container (Full width) */}
-                <div style={{ 
-                  background: 'rgba(10, 10, 16, 0.35)', 
-                  border: '1px solid rgba(255, 255, 255, 0.07)', 
-                  borderRadius: '20px', 
-                  padding: '24px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '20px'
-                }}>
-                  {/* Tab menu items bar */}
-                  <div style={{ 
-                    display: 'flex', 
-                    gap: '4px', 
-                    borderBottom: '1px solid rgba(255,255,255,0.05)', 
-                    paddingBottom: '8px', 
-                    flexShrink: 0 
-                  }}>
-                    {[
-                      { id: 'description', name: t('mods_description'), icon: 'fa-align-left' },
-                      { id: 'versions', name: `${lang === 'ru' ? 'Совместимые версии' : 'Compatible Versions'} (${versionsList.length})`, icon: 'fa-code-branch' },
-                      { id: 'dependencies', name: `${t('mods_dependencies')} (${selectedModData.dependencies?.length || 0})`, icon: 'fa-puzzle-piece' },
-                      { id: 'gallery', name: t('mods_gallery'), icon: 'fa-images' }
-                    ].map(tab => {
-                      const isActive = selectedTab === tab.id;
                       return (
-                        <button
-                          key={tab.id}
-                          onClick={() => setSelectedTab(tab.id)}
+                        <div
+                          key={fileName}
+                          onClick={() => handleInstalledModClick(fileName)}
+                          className="dl-glass-subtle"
                           style={{
-                            padding: '10px 20px',
-                            background: isActive ? 'rgba(16, 185, 129, 0.08)' : 'transparent',
-                            color: isActive ? '#10b981' : '#a1a1aa',
-                            border: 'none',
-                            borderRadius: '8px',
-                            cursor: 'pointer',
-                            fontSize: '11px',
-                            fontWeight: 800,
-                            fontFamily: 'Montserrat',
-                            textTransform: 'uppercase',
-                            letterSpacing: '1px',
                             display: 'flex',
                             alignItems: 'center',
                             gap: '8px',
-                            transition: 'all 0.15s',
-                            borderBottom: isActive ? '2px solid #10b981' : 'none',
-                            borderBottomLeftRadius: isActive ? '0px' : '8px',
-                            borderBottomRightRadius: isActive ? '0px' : '8px'
+                            padding: '8px 9px',
+                            opacity: isEnabled ? 1 : 0.6,
+                            cursor: 'pointer',
                           }}
                         >
-                          <i className={`fa-solid ${tab.icon}`}></i>
-                          {tab.name}
-                        </button>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); handleToggleMod(fileName); }}
+                            style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', color: isEnabled ? 'var(--dl-accent)' : 'var(--dv-text-muted)', fontSize: '14px', display: 'flex', alignItems: 'center' }}
+                          >
+                            <i className={`fa-solid ${isEnabled ? 'fa-square-check' : 'fa-square'}`} />
+                          </button>
+
+                          {info.icon_url ? (
+                            <img src={info.icon_url} alt={info.title} style={{ width: '26px', height: '26px', borderRadius: 'var(--dv-radius-sm)', objectFit: 'cover', flexShrink: 0 }} />
+                          ) : (
+                            <div style={{ width: '26px', height: '26px', borderRadius: 'var(--dv-radius-sm)', background: 'rgba(255,255,255,0.04)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '11px', color: 'var(--dv-text-muted)', border: '1px solid var(--dl-border)', flexShrink: 0 }}>
+                              <i className="fa-solid fa-puzzle-piece" />
+                            </div>
+                          )}
+
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--dv-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={info.title}>
+                              {info.title}
+                            </div>
+                            <div className="dl-mono" style={{ fontSize: '10px', color: 'var(--dv-text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={fileName}>
+                              {fileName}
+                            </div>
+                          </div>
+
+                          <DvIconButton
+                            icon="fa-trash-can"
+                            label={t('mods_uninstall_btn')}
+                            danger
+                            variant="ghost"
+                            size={24}
+                            onClick={(e) => { e.stopPropagation(); handleDeleteMod(fileName); }}
+                          />
+                        </div>
+                      );
+                    })}
+
+                  {installedMods.length === 0 && (
+                    <div style={{ textAlign: 'center', padding: '28px 8px', color: 'var(--dv-text-muted)', fontSize: '12px' }}>
+                      <i className="fa-solid fa-inbox" style={{ fontSize: '18px', marginBottom: '6px', display: 'block' }} />
+                      {isRu ? 'Нет установленных файлов' : 'No files installed'}
+                    </div>
+                  )}
+                </div>
+              </GlassPanel>
+            )}
+          </div>
+        </>
+      ) : (
+        /* ДЕТАЛЬНАЯ СТРАНИЦА МОДА */
+        <>
+          <SectionHeader
+            title={selectedModData?.title || selectedMod?.title || (isRu ? 'Детали' : 'Details')}
+            subtitle={selectedModData ? `${selectedMod?.author || selectedModData?.author || ''} · ${selectedModData.downloads?.toLocaleString() || 0} ${t('mods_downloads')}` : undefined}
+            actions={
+              <DvButton variant="ghost" size="sm" icon="fa-arrow-left" onClick={() => { setSelectedMod(null); setSelectedModData(null); }}>
+                {isRu ? 'К списку модов' : 'Back to mods'}
+              </DvButton>
+            }
+          />
+
+          {detailsLoading ? (
+            <div style={{ flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '10px', color: 'var(--dv-text-secondary)' }}>
+              <i className="fa-solid fa-circle-notch fa-spin" style={{ color: 'var(--dl-accent)' }} />
+              <span style={{ fontSize: '13px' }}>{isRu ? 'Загрузка деталей мода...' : 'Loading mod details...'}</span>
+            </div>
+          ) : selectedModData ? (
+            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '14px', paddingRight: '4px' }}>
+              {/* Hero-карточка мода */}
+              <GlassPanel variant="elevated" padding="20px" style={{ display: 'flex', gap: '20px', alignItems: 'center', flexWrap: 'wrap' }}>
+                {selectedModData.icon_url ? (
+                  <img src={selectedModData.icon_url} alt={selectedModData.title} style={{ width: '76px', height: '76px', borderRadius: 'var(--dv-radius-lg)', objectFit: 'cover', border: '1px solid var(--dl-border)' }} />
+                ) : (
+                  <div style={{ width: '76px', height: '76px', borderRadius: 'var(--dv-radius-lg)', background: 'var(--dl-glass-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '28px', color: 'var(--dv-text-muted)', border: '1px solid var(--dl-border)' }}>
+                    <i className="fa-solid fa-puzzle-piece" />
+                  </div>
+                )}
+
+                <div style={{ flex: 1, minWidth: '220px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <h2 className="dl-display" style={{ margin: 0, fontSize: '22px', color: 'var(--dv-text-primary)' }}>
+                      {selectedModData.title}
+                    </h2>
+                    <DvButton
+                      variant="secondary"
+                      size="sm"
+                      icon={favorites.some(f => f.id === selectedModData.id && f.source === source && f.projectType === projectType) ? 'fa-star' : 'fa-regular fa-star'}
+                      onClick={(e) => toggleFavorite(selectedModData, e)}
+                    >
+                      {favorites.some(f => f.id === selectedModData.id && f.source === source && f.projectType === projectType)
+                        ? (isRu ? 'В избранном' : 'In Favorites')
+                        : (isRu ? 'В избранное' : 'Favorite')}
+                    </DvButton>
+                    {selectedModData.websiteUrl && (
+                      <DvButton variant="ghost" size="sm" icon="fa-arrow-up-right-from-square" onClick={() => window.electronAPI.openExternalLink(selectedModData.websiteUrl)}>
+                        {isRu ? 'В браузере' : 'In Browser'}
+                      </DvButton>
+                    )}
+                  </div>
+
+                  <div style={{ fontSize: '12.5px', color: 'var(--dv-text-secondary)', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={(e) => handlePublisherClick(selectedMod?.author || selectedModData?.author, e)}
+                      style={{ background: 'transparent', border: 'none', padding: 0, color: 'var(--dl-accent)', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                    >
+                      <i className="fa-solid fa-user" style={{ fontSize: '11px' }} />
+                      {selectedMod?.author || selectedModData?.author || (isRu ? 'Разработчик' : 'Author')}
+                    </button>
+                    <span>·</span>
+                    <span className="dl-mono" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: 'var(--dv-text-muted)' }}>
+                      <i className="fa-solid fa-download" style={{ fontSize: '11px' }} />
+                      {selectedModData.downloads?.toLocaleString()} {t('mods_downloads')}
+                    </span>
+                  </div>
+                </div>
+
+                <dv-magnetic strength="0.2">
+                  <DvButton
+                    variant={getInstalledFileName(selectedModData) ? 'danger' : 'primary'}
+                    size="lg"
+                    icon={getInstalledFileName(selectedModData) ? 'fa-trash' : 'fa-download'}
+                    loading={installingTarget === selectedModData.slug}
+                    onClick={() => handleInstallToggle(selectedModData)}
+                  >
+                    {getInstalledFileName(selectedModData)
+                      ? `${t('mods_uninstall_btn')} ${currentTypeLabel}`
+                      : `${t('mods_install_btn')} ${currentTypeLabel}`}
+                  </DvButton>
+                </dv-magnetic>
+              </GlassPanel>
+
+              {/* Вкладки деталей */}
+              <GlassPanel variant="glass" padding="18px" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <DvSegmented
+                  size="sm"
+                  value={selectedTab}
+                  onChange={setSelectedTab}
+                  items={[
+                    { id: 'description', label: t('mods_description'), icon: 'fa-align-left' },
+                    { id: 'versions', label: `${isRu ? 'Версии' : 'Versions'} (${versionsList.length})`, icon: 'fa-code-branch' },
+                    { id: 'dependencies', label: `${t('mods_dependencies')} (${selectedModData.dependencies?.length || 0})`, icon: 'fa-puzzle-piece' },
+                    { id: 'gallery', label: t('mods_gallery'), icon: 'fa-images' },
+                  ]}
+                />
+
+                {selectedTab === 'description' && (
+                  <div>
+                    {isRu && !translatedBody && (
+                      <div style={{ marginBottom: '12px' }}>
+                        <DvButton variant="secondary" size="sm" icon="fa-language" loading={translatingBody} onClick={handleTranslateBody}>
+                          {translatingBody ? 'Перевод...' : 'Перевести описание'}
+                        </DvButton>
+                      </div>
+                    )}
+                    <div
+                      className="mod-desc-content"
+                      onClick={handleDescriptionClick}
+                      style={{ fontSize: '13.5px', color: 'var(--dv-text-secondary)', lineHeight: 1.6 }}
+                      dangerouslySetInnerHTML={{ __html: parseMarkdown(translatedBody || selectedModData.body) }}
+                    />
+                  </div>
+                )}
+
+                {selectedTab === 'versions' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {versionsList.length === 0 ? (
+                      <div style={{ textAlign: 'center', padding: '32px 0', color: 'var(--dv-text-muted)', fontSize: '13px' }}>
+                        <i className="fa-solid fa-ban" style={{ fontSize: '20px', marginBottom: '8px', display: 'block' }} />
+                        {t('mods_no_versions')} ({currentPack.mcVersion})
+                      </div>
+                    ) : versionsList.map(v => {
+                      const isCurrentFileInstalled = installedMods.includes(v.fileName);
+                      const releaseTypeLabel = v.releaseType === 1
+                        ? (isRu ? 'Релиз' : 'Release')
+                        : v.releaseType === 2
+                        ? (isRu ? 'Бета' : 'Beta')
+                        : (isRu ? 'Альфа' : 'Alpha');
+                      const releaseTypeColor = v.releaseType === 1 ? 'var(--dv-success)' : v.releaseType === 2 ? 'var(--dv-info)' : 'var(--dv-warning)';
+                      const formattedDate = v.fileDate
+                        ? new Date(v.fileDate).toLocaleDateString(isRu ? 'ru-RU' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' })
+                        : (isRu ? 'Неизвестно' : 'Unknown');
+
+                      return (
+                        <div
+                          key={v.id}
+                          className="dl-glass-subtle"
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '12px',
+                            padding: '10px 14px',
+                            borderColor: isCurrentFileInstalled ? 'var(--dl-accent-border)' : 'var(--dl-border)',
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>{v.displayName}</span>
+                              <span style={{ fontSize: '10px', fontWeight: 700, color: releaseTypeColor, border: '1px solid var(--dl-border)', background: 'rgba(255,255,255,0.04)', padding: '1px 7px', borderRadius: 'var(--dv-radius-sm)' }}>
+                                {releaseTypeLabel}
+                              </span>
+                            </div>
+                            <div className="dl-mono" style={{ fontSize: '11px', color: 'var(--dv-text-muted)', display: 'flex', alignItems: 'center', gap: '8px', marginTop: '3px' }}>
+                              <span>{v.fileName}</span>
+                              <span>·</span>
+                              <span>{formattedDate}</span>
+                            </div>
+                          </div>
+
+                          <DvButton
+                            variant={isCurrentFileInstalled ? 'danger' : 'primary'}
+                            size="sm"
+                            loading={installingTarget === selectedModData.slug}
+                            onClick={() => isCurrentFileInstalled ? handleUninstallVersion(selectedModData, v.fileName) : handleInstallVersion(selectedModData, v)}
+                          >
+                            {isCurrentFileInstalled ? t('mods_uninstall_btn') : t('mods_install_btn')}
+                          </DvButton>
+                        </div>
                       );
                     })}
                   </div>
+                )}
 
-                  {/* Tab Pane Contents */}
-                  <div style={{ minHeight: '300px' }}>
-                    
-                    {/* TAB 1: Description */}
-                    {selectedTab === 'description' && (
-                      <div>
-                        {lang === 'ru' && !translatedBody && (
-                          <motion.button
-                            whileHover={{ background: 'rgba(16, 185, 129, 0.2)' }}
-                            whileTap={{ opacity: 0.85 }}
-                            onClick={handleTranslateBody}
-                            disabled={translatingBody}
-                            style={{
-                              background: 'rgba(16, 185, 129, 0.1)',
-                              border: '1px solid rgba(16, 185, 129, 0.2)',
-                              color: '#34d399',
-                              padding: '6px 14px',
-                              borderRadius: '8px',
-                              fontSize: '11px',
-                              fontWeight: 800,
-                              fontFamily: 'Montserrat',
-                              textTransform: 'uppercase',
-                              letterSpacing: '0.5px',
-                              marginBottom: '14px',
-                              cursor: 'pointer',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '6px',
-                              transition: 'all 0.2s'
-                            }}
-                          >
-                            {translatingBody ? (
-                              <><i className="fa-solid fa-spinner fa-spin"></i> Перевод...</>
-                            ) : (
-                              <><i className="fa-solid fa-language"></i> Перевести описание</>
-                            )}
-                          </motion.button>
-                        )}
-                        <div 
-                          className="mod-desc-content custom-scrollbar"
-                          onClick={handleDescriptionClick}
-                          style={{ 
-                            fontSize: '13px', 
-                            color: '#d4d4d8', 
-                            lineHeight: '1.6', 
-                            overflowY: 'auto',
-                            maxHeight: '500px',
-                            paddingRight: '6px'
-                          }}
-                          dangerouslySetInnerHTML={{ __html: parseMarkdown(translatedBody || selectedModData.body) }}
-                        />
+                {selectedTab === 'dependencies' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {!selectedModData.dependencies || selectedModData.dependencies.length === 0 ? (
+                      <div style={{ textAlign: 'center', padding: '32px 0', color: 'var(--dv-text-muted)', fontSize: '13px' }}>
+                        <i className="fa-solid fa-circle-check" style={{ fontSize: '22px', color: 'var(--dl-accent)', marginBottom: '8px', display: 'block' }} />
+                        {isRu ? 'Дополнительные библиотеки не требуются' : 'No dependencies required'}
                       </div>
-                    )}
-
-                    {/* TAB 2: Versions List */}
-                    {selectedTab === 'versions' && (
-                      <div className="custom-scrollbar" style={{ maxHeight: '440px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px', paddingRight: '2px' }}>
-                        {versionsList.length === 0 ? (
-                          <div style={{ textAlign: 'center', padding: '40px 0', color: '#71717a', fontSize: '13px' }}>
-                            <i className="fa-solid fa-ban" style={{ fontSize: '20px', marginBottom: '8px' }}></i>
-                            <div>{t('mods_no_versions')} ({currentPack.mcVersion})</div>
+                    ) : selectedModData.dependencies.map(dep => {
+                      const isRequired = dep.relationType === 3;
+                      return (
+                        <div
+                          key={dep.id}
+                          className="dl-glass-subtle"
+                          onClick={() => { if (dep.slug) handleOpenDetails(dep); }}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '12px',
+                            padding: '10px 14px',
+                            cursor: dep.slug ? 'pointer' : 'default',
+                          }}
+                        >
+                          {dep.icon_url ? (
+                            <img src={dep.icon_url} alt={dep.name} style={{ width: '36px', height: '36px', borderRadius: 'var(--dv-radius-sm)', objectFit: 'cover' }} />
+                          ) : (
+                            <div style={{ width: '36px', height: '36px', borderRadius: 'var(--dv-radius-sm)', background: 'rgba(255,255,255,0.04)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '15px', color: 'var(--dv-text-muted)' }}>
+                              <i className="fa-solid fa-puzzle-piece" />
+                            </div>
+                          )}
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: '13px', fontWeight: 700, color: dep.slug ? 'var(--dl-accent)' : 'var(--dv-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {dep.name}
+                            </div>
+                            <div className="dl-mono" style={{ fontSize: '10.5px', color: 'var(--dv-text-muted)' }}>ID: {dep.id}</div>
                           </div>
-                        ) : (
-                          versionsList.map(v => {
-                            const isCurrentFileInstalled = installedMods.includes(v.fileName);
-                            const releaseTypeLabel = v.releaseType === 1 
-                              ? (lang === 'ru' ? 'Релиз' : 'Release') 
-                              : v.releaseType === 2 
-                                ? (lang === 'ru' ? 'Бета' : 'Beta') 
-                                : (lang === 'ru' ? 'Альфа' : 'Alpha');
-                            const releaseTypeColor = v.releaseType === 1 ? '#10b981' : v.releaseType === 2 ? '#3b82f6' : '#f59e0b';
-                            const formattedDate = v.fileDate ? new Date(v.fileDate).toLocaleDateString(lang === 'ru' ? 'ru-RU' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' }) : (lang === 'ru' ? 'Неизвестно' : 'Unknown');
-                            
-                            return (
-                              <div 
-                                key={v.id} 
-                                style={{ 
-                                  display: 'flex', 
-                                  alignItems: 'center', 
-                                  justifyContent: 'space-between', 
-                                  gap: '12px', 
-                                  background: isCurrentFileInstalled ? 'rgba(16, 185, 129, 0.03)' : 'rgba(255,255,255,0.01)', 
-                                  border: isCurrentFileInstalled ? '1px solid rgba(16, 185, 129, 0.15)' : '1px solid rgba(255,255,255,0.03)',
-                                  padding: '10px 16px', 
-                                  borderRadius: '12px' 
-                                }}
-                              >
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0 }}>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                    <span style={{ fontSize: '13px', fontWeight: 800, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '280px' }}>
-                                      {v.displayName}
-                                    </span>
-                                    <span style={{ fontSize: '9px', fontWeight: 800, background: `${releaseTypeColor}15`, color: releaseTypeColor, border: `1px solid ${releaseTypeColor}30`, padding: '1px 6px', borderRadius: '4px', textTransform: 'uppercase' }}>
-                                      {releaseTypeLabel}
-                                    </span>
-                                  </div>
-                                  <div style={{ fontSize: '11px', color: '#71717a', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                    <span style={{ fontFamily: 'monospace' }}>{v.fileName}</span>
-                                    <span>•</span>
-                                    <span>{formattedDate}</span>
-                                  </div>
-                                </div>
+                          <span style={{
+                            fontSize: '10.5px',
+                            fontWeight: 700,
+                            padding: '3px 8px',
+                            borderRadius: 'var(--dv-radius-sm)',
+                            color: isRequired ? 'var(--dv-danger)' : 'var(--dv-warning)',
+                            background: isRequired ? 'rgba(255,85,85,0.12)' : 'rgba(245,166,35,0.12)',
+                            border: `1px solid ${isRequired ? 'rgba(255,85,85,0.3)' : 'rgba(245,166,35,0.3)'}`,
+                          }}>
+                            {isRequired ? (isRu ? 'Обязательно' : 'Required') : (isRu ? 'Опционально' : 'Optional')}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
-                                <motion.button
-                                  whileTap={{ opacity: 0.85 }}
-                                  onClick={() => isCurrentFileInstalled ? handleUninstallVersion(selectedModData, v.fileName) : handleInstallVersion(selectedModData, v)}
+                {selectedTab === 'gallery' && (
+                  <div>
+                    {!selectedModData.gallery || selectedModData.gallery.length === 0 ? (
+                      <div style={{ textAlign: 'center', padding: '32px 0', color: 'var(--dv-text-muted)', fontSize: '13px' }}>
+                        <i className="fa-solid fa-image" style={{ fontSize: '22px', marginBottom: '8px', display: 'block' }} />
+                        {isRu ? 'Изображения отсутствуют' : 'No images available'}
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                        <div
+                          className="dl-glass-subtle"
+                          style={{
+                            position: 'relative',
+                            height: '280px',
+                            overflow: 'hidden',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            padding: '8px',
+                          }}
+                        >
+                          <img
+                            src={selectedModData.gallery[Math.min(activeScreenshotIndex, selectedModData.gallery.length - 1)]?.url}
+                            alt="screenshot-preview"
+                            style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 'var(--dv-radius-md)' }}
+                          />
+                          {selectedModData.gallery.length > 1 && (
+                            <div style={{ position: 'absolute', bottom: '10px', right: '10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                              <DvIconButton
+                                icon="fa-chevron-left"
+                                label="Previous"
+                                variant="secondary"
+                                size={28}
+                                onClick={() => setActiveScreenshotIndex(prev => (prev - 1 + selectedModData.gallery.length) % selectedModData.gallery.length)}
+                              />
+                              <span className="dl-mono dl-glass-elevated" style={{ padding: '4px 8px', fontSize: '11.5px', color: 'var(--dv-text-primary)', borderRadius: 'var(--dv-radius-sm)' }}>
+                                {Math.min(activeScreenshotIndex, selectedModData.gallery.length - 1) + 1} / {selectedModData.gallery.length}
+                              </span>
+                              <DvIconButton
+                                icon="fa-chevron-right"
+                                label="Next"
+                                variant="secondary"
+                                size={28}
+                                onClick={() => setActiveScreenshotIndex(prev => (prev + 1) % selectedModData.gallery.length)}
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        {selectedModData.gallery.length > 1 && (
+                          <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: '4px' }}>
+                            {selectedModData.gallery.map((img, idx) => {
+                              const active = idx === Math.min(activeScreenshotIndex, selectedModData.gallery.length - 1);
+                              return (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => setActiveScreenshotIndex(idx)}
                                   style={{
-                                    padding: '6px 14px',
-                                    borderRadius: '8px',
-                                    border: 'none',
-                                    fontSize: '11px',
-                                    fontWeight: 800,
+                                    width: '96px',
+                                    height: '58px',
+                                    flexShrink: 0,
+                                    padding: 0,
+                                    borderRadius: 'var(--dv-radius-sm)',
+                                    overflow: 'hidden',
+                                    background: 'var(--dv-surface)',
+                                    border: active ? '1.5px solid var(--dl-accent)' : '1px solid var(--dl-border)',
                                     cursor: 'pointer',
-                                    background: isCurrentFileInstalled ? 'rgba(239, 68, 68, 0.1)' : '#10b981',
-                                    color: isCurrentFileInstalled ? '#f87171' : '#fff',
-                                    border: isCurrentFileInstalled ? '1px solid rgba(239, 68, 68, 0.15)' : 'none',
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '0.5px'
+                                    opacity: active ? 1 : 0.65,
                                   }}
                                 >
-                                  {isCurrentFileInstalled ? t('mods_uninstall_btn') : t('mods_install_btn')}
-                                </motion.button>
-                              </div>
-                            );
-                          })
-                        )}
-                      </div>
-                    )}
-
-                    {/* TAB 3: Dependencies list */}
-                    {selectedTab === 'dependencies' && (
-                      <div className="custom-scrollbar" style={{ maxHeight: '440px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px', paddingRight: '2px' }}>
-                        {!selectedModData.dependencies || selectedModData.dependencies.length === 0 ? (
-                          <div style={{ textAlign: 'center', padding: '40px 0', color: '#71717a', fontSize: '13px' }}>
-                            <i className="fa-solid fa-circle-check" style={{ fontSize: '24px', color: '#10b981', marginBottom: '8px' }}></i>
-                            <div>{lang === 'ru' ? 'Дополнительные библиотеки не требуются' : 'No dependencies required'}</div>
-                          </div>
-                        ) : (
-                          selectedModData.dependencies.map(dep => {
-                            const isRequired = dep.relationType === 3;
-                            return (
-                              <div 
-                                key={dep.id} 
-                                style={{ 
-                                  display: 'flex', 
-                                  alignItems: 'center', 
-                                  gap: '12px', 
-                                  background: 'rgba(255,255,255,0.01)', 
-                                  border: '1px solid rgba(255,255,255,0.03)',
-                                  padding: '10px 14px', 
-                                  borderRadius: '12px',
-                                  cursor: dep.slug ? 'pointer' : 'default'
-                                }}
-                                onClick={() => {
-                                  if (dep.slug) {
-                                    handleOpenDetails(dep);
-                                  }
-                                }}
-                              >
-                                {dep.icon_url ? (
-                                  <img src={dep.icon_url} alt={dep.name} style={{ width: '36px', height: '36px', borderRadius: '8px' }} />
-                                ) : (
-                                  <div style={{ width: '36px', height: '36px', borderRadius: '8px', background: 'rgba(255,255,255,0.03)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '16px', color: '#71717a' }}>
-                                    <i className="fa-solid fa-puzzle-piece"></i>
-                                  </div>
-                                )}
-                                <div style={{ flexGrow: 1, minWidth: 0 }}>
-                                  <div style={{ fontSize: '13px', fontWeight: 800, color: dep.slug ? '#10b981' : '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{dep.name}</div>
-                                  <div style={{ fontSize: '10px', color: '#71717a' }}>ID: {dep.id}</div>
-                                </div>
-                                <span style={{ 
-                                  fontSize: '9px', 
-                                  fontWeight: 800, 
-                                  background: isRequired ? 'rgba(239, 68, 68, 0.08)' : 'rgba(245, 158, 11, 0.08)', 
-                                  color: isRequired ? '#f87171' : '#f59e0b',
-                                  border: isRequired ? '1px solid rgba(239, 68, 68, 0.15)' : '1px solid rgba(245, 158, 11, 0.15)',
-                                  padding: '3px 8px', 
-                                  borderRadius: '6px',
-                                  textTransform: 'uppercase'
-                                }}>
-                                  {isRequired ? (lang === 'ru' ? 'Обязательно' : 'Required') : (lang === 'ru' ? 'Опционально' : 'Optional')}
-                                </span>
-                              </div>
-                            );
-                          })
-                        )}
-                      </div>
-                    )}
-
-                    {/* TAB 4: Screenshots gallery */}
-                    {selectedTab === 'gallery' && (
-                      <div>
-                        {!selectedModData.gallery || selectedModData.gallery.length === 0 ? (
-                          <div style={{ textAlign: 'center', padding: '40px 0', color: '#71717a', fontSize: '13px' }}>
-                            <i className="fa-solid fa-image" style={{ fontSize: '24px', marginBottom: '8px' }}></i>
-                            <div>{lang === 'ru' ? 'Изображения отсутствуют' : 'No images available'}</div>
-                          </div>
-                        ) : (
-                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: '14px' }}>
-                            {selectedModData.gallery.map((img, idx) => (
-                              <motion.div 
-                                key={idx}
-                                onClick={() => { setActiveScreenshotIndex(idx); setIsLightboxOpen(true); }}
-                                style={{ 
-                                  height: '110px', 
-                                  borderRadius: '12px', 
-                                  overflow: 'hidden', 
-                                  background: '#09090b', 
-                                  border: '1px solid rgba(255,255,255,0.05)',
-                                  cursor: 'pointer'
-                                }}
-                              >
-                                <img src={img.url} alt="screenshot" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                              </motion.div>
-                            ))}
+                                  <img src={img.url} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
                     )}
-
                   </div>
-
-                </div>
-
-              </div>
-            ) : (
-              <div style={{ flexGrow: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', color: '#71717a' }}>
-                <i className="fa-solid fa-circle-exclamation" style={{ fontSize: '24px', marginBottom: '8px' }}></i>
-                <span>{lang === 'ru' ? 'Ошибка загрузки данных' : 'Error loading details'}</span>
-              </div>
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* FULLSCREEN LIGHTBOX FOR SCREENSHOTS */}
-      {isLightboxOpen && selectedModData?.gallery && (
-        <div 
-          onClick={() => setIsLightboxOpen(false)}
-          style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            width: '100vw',
-            height: '100vh',
-            background: 'rgba(0,0,0,0.92)',
-            zIndex: 99999,
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'center',
-            alignItems: 'center',
-            padding: '40px',
-            boxSizing: 'border-box'
-          }}
-        >
-          <img 
-            src={selectedModData.gallery[activeScreenshotIndex]?.url} 
-            alt="screenshot-fullscreen" 
-            style={{ 
-              maxWidth: '90%', 
-              maxHeight: '80%', 
-              objectFit: 'contain', 
-              borderRadius: '12px'
-            }} 
-            onClick={(e) => e.stopPropagation()} 
-          />
-          
-          {selectedModData.gallery.length > 1 && (
-            <div 
-              style={{ display: 'flex', gap: '20px', marginTop: '20px', alignItems: 'center' }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <motion.button 
-                whileHover={{ background: 'rgba(255,255,255,0.1)' }}
-                whileTap={{ opacity: 0.85 }}
-                onClick={() => setActiveScreenshotIndex(prev => (prev - 1 + selectedModData.gallery.length) % selectedModData.gallery.length)}
-                style={{ background: 'rgba(255,255,255,0.05)', border: 'none', color: '#fff', padding: '8px 14px', borderRadius: '8px', cursor: 'pointer', fontSize: '16px' }}
-              >
-                <i className="fa-solid fa-chevron-left"></i>
-              </motion.button>
-              <span style={{ fontSize: '13px', fontWeight: 800, color: '#a1a1aa', fontFamily: 'monospace' }}>
-                {activeScreenshotIndex + 1} / {selectedModData.gallery.length}
-              </span>
-              <motion.button 
-                whileHover={{ background: 'rgba(255,255,255,0.1)' }}
-                whileTap={{ opacity: 0.85 }}
-                onClick={() => setActiveScreenshotIndex(prev => (prev + 1) % selectedModData.gallery.length)}
-                style={{ background: 'rgba(255,255,255,0.05)', border: 'none', color: '#fff', padding: '8px 14px', borderRadius: '8px', cursor: 'pointer', fontSize: '16px' }}
-              >
-                <i className="fa-solid fa-chevron-right"></i>
-              </motion.button>
+                )}
+              </GlassPanel>
             </div>
+          ) : (
+            <GlassPanel variant="glass" padding="32px" style={{ textAlign: 'center', margin: '36px auto', maxWidth: '380px', color: 'var(--dv-text-muted)' }}>
+              <i className="fa-solid fa-circle-exclamation" style={{ fontSize: '22px', marginBottom: '8px', display: 'block' }} />
+              {isRu ? 'Ошибка загрузки данных' : 'Error loading details'}
+            </GlassPanel>
           )}
-          
-          <div style={{ marginTop: '14px', color: '#71717a', fontSize: '11px', fontWeight: 600 }}>
-            {lang === 'ru' ? 'Кликните в любом месте для закрытия' : 'Click anywhere to close'}
-          </div>
-        </div>
+        </>
       )}
     </div>
   );

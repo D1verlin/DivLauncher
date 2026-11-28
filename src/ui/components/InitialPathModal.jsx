@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from '../utils/i18n';
+import { GlassPanel, DvButton } from './dv';
 
 export default function InitialPathModal({ isOpen, onClose }) {
   const { lang } = useTranslation();
@@ -59,178 +59,108 @@ export default function InitialPathModal({ isOpen, onClose }) {
   };
 
   return (
-    <AnimatePresence>
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
+    <div
+      style={{
+        flex: 1,
+        width: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '24px 32px',
+        position: 'relative',
+        zIndex: 10,
+      }}
+    >
+      <GlassPanel
+        variant="glass"
+        padding="32px"
         style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
           width: '100%',
-          height: '100%',
-          zIndex: 9999,
-          background: '#0b0b0e',
+          maxWidth: '540px',
           display: 'flex',
           flexDirection: 'column',
-          justify: 'center',
-          alignItems: 'center',
-          padding: '60px 40px 40px 40px',
-          boxSizing: 'border-box',
-          borderRadius: '16px',
-          overflow: 'hidden',
+          gap: '24px',
         }}
       >
-        {/* Full-width content wrapper (no boxed borders around it) */}
-        <div
-          style={{
-            width: '100%',
-            maxWidth: '560px',
-            display: 'flex',
-            flexDirection: 'column',
-            boxSizing: 'border-box',
-          }}
-        >
-          {/* Header */}
-          <h2
+        <div>
+          <h1
+            className="dl-display"
             style={{
-              color: '#ffffff',
               fontSize: '24px',
-              fontWeight: 800,
+              color: 'var(--dv-text-primary)',
               margin: '0 0 8px 0',
-              fontFamily: 'Montserrat, sans-serif',
-              letterSpacing: '-0.3px',
             }}
           >
-            {lang === 'ru' ? 'Первичная настройка папки сборок' : 'Initial Builds Directory Setup'}
-          </h2>
+            {lang === 'ru' ? 'Папка для сборок' : 'Builds Directory'}
+          </h1>
           <p
             style={{
-              color: '#8e8e9c',
+              color: 'var(--dv-text-secondary)',
               fontSize: '13px',
-              margin: '0 0 32px 0',
-              fontWeight: 500,
-              lineHeight: '1.5',
-              fontFamily: 'Montserrat, sans-serif',
+              margin: 0,
+              lineHeight: 1.5,
             }}
           >
             {lang === 'ru'
-              ? 'Укажите папку для сохранения файлов клиентов, модов и ресурспаков.'
-              : 'Choose the destination folder to store game clients and modpacks.'}
+              ? 'Укажите каталог для хранения клиентов Minecraft, модов и ресурспаков. Его можно изменить позже в настройках.'
+              : 'Choose the folder for storing Minecraft clients, mods, and resource packs. You can change it later in Settings.'}
           </p>
+        </div>
 
-          {/* Full-length path input block without card borders */}
-          <div style={{ width: '100%', marginBottom: '32px', boxSizing: 'border-box' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-              <span
-                style={{
-                  color: '#71717a',
-                  fontSize: '11px',
-                  fontWeight: 700,
-                  textTransform: 'uppercase',
-                  letterSpacing: '1px',
-                  fontFamily: 'Montserrat, sans-serif',
-                }}
-              >
-                {lang === 'ru' ? 'Путь установки' : 'Installation Path'}
-              </span>
-
-              {defaultPath && currentPath !== defaultPath && (
-                <button
-                  onClick={handleReset}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: '#71717a',
-                    fontSize: '11px',
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                    padding: 0,
-                    textDecoration: 'underline',
-                    fontFamily: 'Montserrat, sans-serif',
-                  }}
-                >
-                  {lang === 'ru' ? 'Сбросить' : 'Reset'}
-                </button>
-              )}
-            </div>
-
-            {/* Seamless Full-width Input Bar */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                background: '#16161d',
-                borderRadius: '12px',
-                padding: '10px 14px 10px 18px',
-                width: '100%',
-                boxSizing: 'border-box',
-              }}
-            >
-              <span
-                style={{
-                  flex: 1,
-                  color: '#ffffff',
-                  fontSize: '13px',
-                  fontWeight: 500,
-                  fontFamily: 'Consolas, monospace',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-                title={currentPath}
-              >
-                {currentPath || (lang === 'ru' ? 'Не выбрано' : 'Not selected')}
-              </span>
-
-              <button
-                onClick={handleBrowse}
-                style={{
-                  background: '#252530',
-                  border: 'none',
-                  color: '#ffffff',
-                  borderRadius: '8px',
-                  padding: '8px 16px',
-                  fontWeight: 600,
-                  fontSize: '12px',
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                  fontFamily: 'Montserrat, sans-serif',
-                  transition: 'background 0.2s',
-                }}
-              >
-                {lang === 'ru' ? 'Обзор' : 'Browse'}
-              </button>
-            </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--dv-text-secondary)' }}>
+              {lang === 'ru' ? 'Путь установки' : 'Installation Path'}
+            </span>
+            {defaultPath && currentPath !== defaultPath && (
+              <DvButton variant="ghost" size="sm" onClick={handleReset}>
+                {lang === 'ru' ? 'Сбросить по умолчанию' : 'Reset to default'}
+              </DvButton>
+            )}
           </div>
 
-          {/* Full-width Action Button */}
-          <button
-            disabled={isSaving || !currentPath}
-            onClick={handleConfirm}
+          <div
+            className="dl-glass-subtle"
             style={{
-              width: '100%',
-              background: '#3b82f6',
-              border: 'none',
-              color: '#ffffff',
-              borderRadius: '12px',
-              padding: '14px',
-              fontWeight: 700,
-              fontSize: '14px',
-              cursor: currentPath ? 'pointer' : 'not-allowed',
-              fontFamily: 'Montserrat, sans-serif',
-              opacity: currentPath ? 1 : 0.5,
-              transition: 'opacity 0.2s, background 0.2s',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              padding: '6px 6px 6px 14px',
             }}
           >
-            {lang === 'ru' ? 'Продолжить' : 'Continue'}
-          </button>
+            <span
+              className="dl-mono"
+              style={{
+                flex: 1,
+                fontSize: '12.5px',
+                color: 'var(--dv-text-primary)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+              title={currentPath}
+            >
+              {currentPath || (lang === 'ru' ? 'Не выбрано' : 'Not selected')}
+            </span>
+            <DvButton variant="secondary" size="sm" icon="fa-folder-open" onClick={handleBrowse}>
+              {lang === 'ru' ? 'Обзор' : 'Browse'}
+            </DvButton>
+          </div>
         </div>
-      </motion.div>
-    </AnimatePresence>
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <DvButton
+            variant="primary"
+            size="lg"
+            full
+            loading={isSaving}
+            disabled={!currentPath}
+            onClick={handleConfirm}
+          >
+            {lang === 'ru' ? 'Сохранить и продолжить' : 'Save and continue'}
+          </DvButton>
+        </div>
+      </GlassPanel>
+    </div>
   );
 }

@@ -1,69 +1,615 @@
-* { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-drag: none; }
-img { -webkit-user-drag: none; }
-input, textarea { user-select: text !important; -webkit-user-select: text !important; -webkit-user-drag: auto; -webkit-app-region: no-drag; }
-button, a, select { -webkit-app-region: no-drag; }
+/* ==========================================================================
+   DivLauncher — Diverlin Design System v3 (Real Frosted Glass + Responsive)
+   ========================================================================== */
 
-:root {
-    --global-font: 'Montserrat', sans-serif;
+*, *::before, *::after {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
+img {
+  -webkit-user-drag: none;
+}
+
+input, textarea {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  -webkit-user-drag: auto;
+  -webkit-app-region: no-drag;
+}
+
+button, a, select, label {
+  -webkit-app-region: no-drag;
+}
+
+/* ─── Core Diverlin Dark & Real Frosted Glass Tokens ─── */
+:root,
+:root[data-theme="dark"] {
+  --dv-bg: #0a0a0c;
+  --dv-surface: #121216;
+  --dv-surface-elevated: #18181d;
+  --dv-text-primary: #f4f4f6;
+  --dv-text-secondary: #c4c4d0;
+  --dv-text-muted: #9090a0;
+  --dv-border: rgba(255, 255, 255, 0.13);
+  --dv-focus-ring: 0 0 0 2px rgba(244, 244, 246, 0.35);
+
+  --dv-font-sans: 'Onest', system-ui, -apple-system, sans-serif;
+  --dv-font-alt: 'Montserrat Alternates', 'Onest', sans-serif;
+  --dv-font-display: 'Dela Gothic One', 'Onest', sans-serif;
+  --dv-font-mono: ui-monospace, 'Cascadia Code', 'Consolas', monospace;
+
+  --dv-radius-xs: 4px;
+  --dv-radius-sm: 6px;
+  --dv-radius-md: 8px;
+  --dv-radius-lg: 12px;
+
+  --dv-space-1: 4px;
+  --dv-space-2: 8px;
+  --dv-space-3: 12px;
+  --dv-space-4: 16px;
+  --dv-space-6: 24px;
+  --dv-space-8: 32px;
+
+  --dv-duration-fast: 120ms;
+  --dv-duration-base: 180ms;
+  --dv-duration-slow: 240ms;
+  --dv-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  --dv-success: #34d399;
+  --dv-warning: #fbbf24;
+  --dv-danger: #f87171;
+  --dv-info: #60a5fa;
+
+  /* Default accent: mono */
+  --dl-accent: #f4f4f6;
+  --dl-accent-fg: #0a0a0c;
+  --dl-accent-soft: rgba(244, 244, 246, 0.16);
+  --dl-accent-border: rgba(244, 244, 246, 0.28);
+
+  /* Real Frosted Glass Surfaces */
+  --dl-glass: rgba(18, 20, 28, 0.34);
+  --dl-glass-elevated: rgba(22, 24, 34, 0.48);
+  --dl-glass-sidebar: rgba(14, 16, 22, 0.40);
+  --dl-glass-subtle: rgba(255, 255, 255, 0.055);
+  --dl-glass-dense: rgba(16, 18, 26, 0.72);
+  --dl-glass-hover: rgba(255, 255, 255, 0.10);
+  --dl-glass-active: rgba(255, 255, 255, 0.14);
+
+  --dl-blur: blur(28px) saturate(185%);
+  --dl-blur-elevated: blur(32px) saturate(190%);
+  --dl-blur-sm: blur(20px) saturate(170%);
+
+  --dl-border: rgba(255, 255, 255, 0.13);
+  --dl-border-strong: rgba(255, 255, 255, 0.22);
+  --dl-border-subtle: rgba(255, 255, 255, 0.09);
+  --dl-specular: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --dl-scrim: linear-gradient(180deg, rgba(10, 10, 14, 0.50) 0%, rgba(10, 10, 14, 0.50) 100%);
+}
+
+/* ─── 7 Diverlin Accent Presets ─── */
+:root[data-accent="mono"] {
+  --dl-accent: #f4f4f6;
+  --dl-accent-fg: #0a0a0c;
+  --dl-accent-soft: rgba(244, 244, 246, 0.16);
+  --dl-accent-border: rgba(244, 244, 246, 0.28);
+}
+:root[data-accent="cobalt"] {
+  --dl-accent: #3b82f6;
+  --dl-accent-fg: #ffffff;
+  --dl-accent-soft: rgba(59, 130, 246, 0.20);
+  --dl-accent-border: rgba(59, 130, 246, 0.40);
+}
+:root[data-accent="emerald"] {
+  --dl-accent: #10b981;
+  --dl-accent-fg: #04150f;
+  --dl-accent-soft: rgba(16, 185, 129, 0.20);
+  --dl-accent-border: rgba(16, 185, 129, 0.40);
+}
+:root[data-accent="amber"] {
+  --dl-accent: #f59e0b;
+  --dl-accent-fg: #181002;
+  --dl-accent-soft: rgba(245, 158, 11, 0.20);
+  --dl-accent-border: rgba(245, 158, 11, 0.40);
+}
+:root[data-accent="rose"] {
+  --dl-accent: #f43f5e;
+  --dl-accent-fg: #ffffff;
+  --dl-accent-soft: rgba(244, 63, 94, 0.20);
+  --dl-accent-border: rgba(244, 63, 94, 0.40);
+}
+:root[data-accent="violet"] {
+  --dl-accent: #8b5cf6;
+  --dl-accent-fg: #ffffff;
+  --dl-accent-soft: rgba(139, 92, 246, 0.20);
+  --dl-accent-border: rgba(139, 92, 246, 0.40);
+}
+:root[data-accent="sunset"] {
+  --dl-accent: #f97316;
+  --dl-accent-fg: #1a0b02;
+  --dl-accent-soft: rgba(249, 115, 22, 0.20);
+  --dl-accent-border: rgba(249, 115, 22, 0.40);
+}
+
+/* ─── Base Document & Frameless Resizable Electron Window ─── */
 html, body, input, select, textarea, button, h1, h2, h3, h4, h5, h6, p, span, label, option {
-    font-family: var(--global-font);
+  font-family: var(--dv-font-sans);
 }
 
 html, body {
-    background: transparent !important;
-    overflow: hidden;
-    color: white;
-    width: 100vw;
-    height: 100vh;
+  background: transparent !important;
+  overflow: hidden;
+  color: var(--dv-text-primary);
+  color-scheme: dark;
+  width: 100vw;
+  height: 100vh;
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
 }
 
+/* No overflow:hidden on #root so backdrop-filter blurs across the entire window */
 #root {
-    width: 100vw;
-    height: 100vh;
-    border-radius: 16px; 
-    overflow: hidden;
-    background: #0a0a10;
-    border: 1px solid rgba(255, 255, 255, 0.1);
+  width: 100vw;
+  height: 100vh;
+  border-radius: var(--dv-radius-lg);
+  background: var(--dv-bg);
+  border: 1px solid var(--dl-border);
+  position: relative;
 }
 
-div, button, select { box-shadow: none !important; }
-
-input[type="text"], input[type="number"], select { 
-    width: 100%; padding: 14px; border-radius: 12px; 
-    background: #18181b5e; border: 1px solid rgba(255,255,255,0.05); 
-    color: white; outline: none; 
+#root[data-maximized="true"] {
+  border-radius: 0;
+  border: none;
 }
-input[type="text"]:focus, input[type="number"]:focus { border-color: #10b981; }
 
-/* Убираем стрелки у number input */
+#root[data-maximized="true"] .dl-bg-layer,
+#root[data-maximized="true"] .dl-sidebar-frame {
+  border-radius: 0 !important;
+}
+
+/* ─── Typography Utilities ─── */
+.dl-display {
+  font-family: var(--dv-font-display);
+  letter-spacing: -0.02em;
+  line-height: 1.12;
+  font-weight: 400;
+}
+
+.dl-alt {
+  font-family: var(--dv-font-alt);
+}
+
+.dl-eyebrow {
+  font-family: var(--dv-font-alt);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dv-text-muted);
+}
+
+.dl-mono,
+.dv-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.dl-mono {
+  font-family: var(--dv-font-mono);
+}
+
+/* ─── Real Frosted Glass Surfaces ─── */
+/* Standard backdrop-filter ONLY: Vite 8 LightningCSS strips backdrop-filter if -webkit-backdrop-filter follows it, breaking blur in Chromium/Electron */
+.dl-glass {
+  background: var(--dl-glass);
+  backdrop-filter: var(--dl-blur);
+  border: 1px solid var(--dl-border);
+  border-radius: var(--dv-radius-lg);
+  box-shadow: var(--dl-specular);
+}
+
+.dl-glass-elevated {
+  background: var(--dl-glass-elevated);
+  backdrop-filter: var(--dl-blur-elevated);
+  border: 1px solid var(--dl-border-strong);
+  border-radius: var(--dv-radius-lg);
+  box-shadow: var(--dl-specular);
+}
+
+/* Inner card surface WITHOUT backdrop-filter to avoid nested backdrop roots & hover flicker */
+.dl-glass-subtle {
+  background: var(--dl-glass-subtle);
+  border: 1px solid var(--dl-border-subtle);
+  border-radius: var(--dv-radius-md);
+}
+
+.dl-glass-sidebar {
+  background: var(--dl-glass-sidebar);
+  backdrop-filter: var(--dl-blur-elevated);
+  border-right: 1px solid var(--dl-border);
+  box-shadow: var(--dl-specular);
+}
+
+/* ─── Diverlin Web Components Integration ─── */
+dv-spotlight-card {
+  display: block;
+  position: relative;
+  --dv-card-bg: transparent;
+  --dv-surface-active: rgba(255, 255, 255, 0.11);
+  background: var(--dl-glass);
+  backdrop-filter: var(--dl-blur);
+  border: 1px solid var(--dl-border);
+  border-radius: var(--dv-radius-lg);
+  box-shadow: var(--dl-specular);
+  transition: border-color var(--dv-duration-fast) var(--dv-ease),
+              background-color var(--dv-duration-fast) var(--dv-ease);
+}
+
+dv-spotlight-card:hover {
+  border-color: var(--dl-border-strong);
+  background: var(--dl-glass-elevated);
+}
+
+dv-tilt-card.dl-play-tilt {
+  display: inline-block;
+  --dv-card-bg: transparent;
+}
+
+dv-tilt-card.dl-play-tilt:hover .dl-btn-primary:not(:disabled) {
+  opacity: 1;
+  box-shadow: 0 8px 24px -6px var(--dl-accent-border), 0 0 0 1px var(--dl-accent);
+  filter: brightness(1.06);
+}
+
+dv-blur-text.dl-hero-title {
+  --dv-text-h2: clamp(26px, 3.2vw, 40px);
+  --dv-leading-h2: 1.1;
+  --dv-font-display: 'Dela Gothic One', 'Onest', sans-serif;
+}
+
+.dl-pack-title-effect {
+  --dv-text-h1: clamp(24px, 3vw, 36px);
+  --dv-text-h2: clamp(24px, 3vw, 36px);
+  --dv-text-h3: clamp(22px, 2.7vw, 32px);
+  --dv-leading-h2: 1.1;
+  --dv-font-display: 'Dela Gothic One', 'Onest', sans-serif;
+  --dv-text-primary: #ffffff;
+  --dv-text-muted: rgba(244, 244, 246, 0.45);
+  filter: drop-shadow(0 4px 16px rgba(0, 0, 0, 0.45));
+}
+
+.dl-pack-title-preview {
+  --dv-text-h1: 20px;
+  --dv-text-h2: 20px;
+  --dv-text-h3: 18px;
+  --dv-leading-h2: 1.15;
+  --dv-font-display: 'Dela Gothic One', 'Onest', sans-serif;
+  --dv-text-primary: #ffffff;
+  --dv-text-muted: rgba(244, 244, 246, 0.45);
+}
+
+dv-echo-text.dl-pack-title-effect,
+dv-echo-text.dl-pack-title-preview {
+  margin: -16px -24px;
+}
+
+dv-blur-text.dl-page-title {
+  --dv-text-h2: clamp(19px, 2vw, 23px);
+  --dv-leading-h2: 1.15;
+  --dv-font-display: 'Dela Gothic One', 'Onest', sans-serif;
+}
+
+dv-shiny-text.dl-shiny-status {
+  --dv-text-h2: 12.5px;
+  --dv-font-display: 'Onest', sans-serif;
+  --dv-text-muted: #9a9aa6;
+  --dv-text-primary: #f4f4f6;
+}
+
+/* ─── Responsive Layout Grids ─── */
+.dl-client-grid {
+  display: grid;
+  grid-template-columns: 1.18fr 0.92fr;
+  gap: 20px;
+  align-items: end;
+}
+
+.dl-profile-studio {
+  display: grid;
+  grid-template-columns: minmax(270px, 320px) 1fr;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.dl-profile-public {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.dl-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dl-chat-grid {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  gap: 14px;
+}
+
+@media (max-width: 960px) {
+  .dl-client-grid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .dl-profile-studio,
+  .dl-profile-public {
+    grid-template-columns: 1fr;
+  }
+  .dl-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dl-chat-grid {
+    grid-template-columns: 220px 1fr;
+  }
+}
+
+/* ─── Focus Discipline (a11y) ─── */
+:focus-visible {
+  outline: none;
+  box-shadow: var(--dv-focus-ring);
+}
+
+/* ─── Inputs & Controls (Strict 38px standard height) ─── */
+input:not([type]),
+input[type="text"],
+input[type="password"],
+input[type="email"],
+input[type="number"],
+input[type="search"],
+textarea {
+  width: 100%;
+  border-radius: var(--dv-radius-md);
+  background: var(--dl-glass-subtle);
+  border: 1px solid var(--dl-border);
+  color: var(--dv-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color var(--dv-duration-fast) var(--dv-ease),
+              background-color var(--dv-duration-fast) var(--dv-ease);
+}
+
+input:not([type]),
+input[type="text"],
+input[type="password"],
+input[type="email"],
+input[type="number"],
+input[type="search"] {
+  height: 38px;
+  padding: 0 12px;
+}
+
+textarea {
+  min-height: 72px;
+  padding: 10px 12px;
+}
+
+input:not([type])::placeholder,
+input[type="text"]::placeholder,
+input[type="password"]::placeholder,
+input[type="email"]::placeholder,
+input[type="number"]::placeholder,
+input[type="search"]::placeholder,
+textarea::placeholder {
+  color: var(--dv-text-muted);
+}
+
+input:not([type]):focus,
+input[type="text"]:focus,
+input[type="password"]:focus,
+input[type="email"]:focus,
+input[type="number"]:focus,
+input[type="search"]:focus,
+textarea:focus {
+  border-color: var(--dl-accent);
+  background: rgba(255, 255, 255, 0.09);
+}
+
 input[type="number"]::-webkit-inner-spin-button,
-input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-
-/* Ползунок ОЗУ */
-input[type="range"] { -webkit-appearance: none; width: 100%; background: transparent; }
-input[type="range"]:focus { outline: none; }
-input[type="range"]::-webkit-slider-runnable-track { width: 100%; height: 6px; cursor: pointer; background: rgba(255,255,255,0.08); border-radius: 4px; }
-input[type="range"]::-webkit-slider-thumb { height: 20px; width: 20px; border-radius: 50%; background: #10b981; cursor: pointer; -webkit-appearance: none; margin-top: -7px; transition: 0.2s; box-shadow: 0 0 8px rgba(16,185,129,0.5); }
-input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.2); background: #34d399; }
-
-::-webkit-scrollbar { width: 4px; }
-::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 10px; }
-
-.h-close:hover { transition: 0.3s; color: #fff; }
-.h-minimize:hover { transition: 0.3s; color: #fff; }
-
-/* ─── Tab content animation (opacity only — preserves backdrop-filter) ─── */
-@keyframes tabEnter {
-    from { opacity: 0; }
-    to   { opacity: 1; }
-}
-.tab-enter {
-    animation: tabEnter 0.18s ease forwards;
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
-/* Protect FontAwesome icons */
+/* ─── Range Slider (RAM, etc.) ─── */
+input[type="range"] {
+  -webkit-appearance: none;
+  width: 100%;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"]:focus {
+  outline: none;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  width: 100%;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 2px;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  height: 16px;
+  width: 16px;
+  border-radius: var(--dv-radius-xs);
+  background: var(--dl-accent);
+  border: 1px solid rgba(0, 0, 0, 0.35);
+  margin-top: -6px;
+  transition: transform var(--dv-duration-fast) var(--dv-ease);
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+/* ─── Buttons (Strict 3-tier heights: sm=34px, md=38px, lg=44px) ─── */
+.dl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: var(--dv-radius-md);
+  border: 1px solid transparent;
+  font-family: var(--dv-font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  transition: opacity var(--dv-duration-fast) var(--dv-ease),
+              transform var(--dv-duration-fast) var(--dv-ease),
+              background-color var(--dv-duration-fast) var(--dv-ease),
+              border-color var(--dv-duration-fast) var(--dv-ease),
+              color var(--dv-duration-fast) var(--dv-ease);
+}
+
+.dl-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.dl-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.dl-btn-sm {
+  height: 34px;
+  padding: 0 12px;
+  font-size: 12px;
+  border-radius: var(--dv-radius-sm);
+}
+
+.dl-btn-lg {
+  height: 44px;
+  padding: 0 22px;
+  font-size: 14px;
+  font-weight: 700;
+  border-radius: var(--dv-radius-md);
+}
+
+.dl-btn-primary {
+  background: var(--dl-accent);
+  color: var(--dl-accent-fg);
+}
+
+.dl-btn-primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.dl-btn-secondary {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: var(--dl-border);
+  color: var(--dv-text-primary);
+  box-shadow: var(--dl-specular);
+}
+
+.dl-btn-secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: var(--dl-border-strong);
+}
+
+.dl-btn-ghost {
+  background: transparent;
+  color: var(--dv-text-secondary);
+}
+
+.dl-btn-ghost:hover:not(:disabled) {
+  background: var(--dl-glass-hover);
+  color: var(--dv-text-primary);
+}
+
+.dl-btn-danger {
+  background: rgba(248, 113, 113, 0.12);
+  border-color: rgba(248, 113, 113, 0.28);
+  color: var(--dv-danger);
+}
+
+.dl-btn-danger:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.22);
+  border-color: rgba(248, 113, 113, 0.42);
+}
+
+/* ─── Window Control Strip Buttons (flush to capsule edges on hover) ─── */
+.dl-win-btn {
+  width: 32px;
+  height: 100%;
+  border-radius: 0;
+  border: none;
+  background: transparent;
+  color: var(--dv-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 11px;
+  transition: background-color var(--dv-duration-fast) var(--dv-ease),
+              color var(--dv-duration-fast) var(--dv-ease);
+}
+
+.dl-win-btn:hover {
+  background: var(--dl-glass-hover);
+  color: var(--dv-text-primary);
+}
+
+.dl-win-btn-close:hover {
+  background: rgba(248, 113, 113, 0.28);
+  color: var(--dv-danger);
+}
+
+/* ─── Scrollbars ─── */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* ─── Protect FontAwesome icons ─── */
 .fa, .fa-solid, .fa-regular, .fa-brands, [class^="fa-"], [class*=" fa-"] {
-    font-family: "Font Awesome 6 Free", "Font Awesome 6 Solid", "Font Awesome 6 Brands", sans-serif !important;
-}
+  font-family: "Font Awesome 6 Free", "Font Awesome 6 Solid", "Font Awesome 6 Brands", sans-serif !important;
+}
+
+/* ─── Reduced Motion ─── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

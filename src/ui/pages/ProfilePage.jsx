@@ -1,20 +1,16 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { createPortal } from 'react-dom';
 import * as skinview3d from 'skinview3d';
 import { getBadgeStyle, getBadgeText } from '../utils/badgeHelper';
 import { useTranslation } from '../utils/i18n';
 import { getAvatarUrl } from '../utils/pathUtils';
+import {
+  GlassPanel,
+  SectionHeader,
+  DvButton,
+  DvSegmented,
+} from '../components/dv';
 
-// Glass card styling helper
-const glassCard = {
-  background: 'rgba(18, 18, 26, 0.65)',
-  backdropFilter: 'blur(16px)',
-  WebkitBackdropFilter: 'blur(16px)',
-  border: '1px solid rgba(255, 255, 255, 0.08)',
-  borderRadius: '20px',
-};
-
-// Preset background gradients
 const PRESET_GRADIENTS = {
   'preset-1': 'linear-gradient(135deg, #1e1e2e 0%, #2a2a3c 100%)',
   'preset-2': 'linear-gradient(135deg, #0f2027 0%, #203a43 50%, #2c5364 100%)',
@@ -24,116 +20,256 @@ const PRESET_GRADIENTS = {
   'preset-6': 'linear-gradient(135deg, #000000 0%, #434343 100%)',
 };
 
-// Available status Emojis
-const EMOJI_LIST = ['🎮', '⚔️', '🛡️', '👑', '⚡', '🔥', '💎', '🚀', '⛏️', '🏹', '👾', '🌟', '🏆', '🎧', '💻', '☕'];
+const EMOJI_CATEGORIES = [
+  {
+    id: 'gaming',
+    labelRu: 'Игры',
+    labelEn: 'Gaming',
+    icon: 'fa-gamepad',
+    items: ['🎮', '⚔️', '🛡️', '⛏️', '🏹', '👾', '🏆', '👑', '💎', '🔥', '⚡', '🚀', '🎯', '🎲', '🧩', '🕹️', '🧱', '🗺️'],
+  },
+  {
+    id: 'mood',
+    labelRu: 'Эмоции',
+    labelEn: 'Mood',
+    icon: 'fa-face-smile',
+    items: ['😎', '😄', '🤩', '🥳', '😴', '🤔', '😤', '🤯', '🥶', '😈', '👻', '💀', '🤖', '👽', '🐱', '🦊', '🐺', '🐉'],
+  },
+  {
+    id: 'vibes',
+    labelRu: 'Знаки',
+    labelEn: 'Vibes',
+    icon: 'fa-sparkles',
+    items: ['🎧', '💻', '☕', '🍕', '🌙', '🌟', '🌈', '❄️', '🍀', '🎵', '💬', '📢', '🔔', '❤️', '💜', '💚', '✨', '💯'],
+  },
+];
 
-// Info Box Helper Component
-function InfoBox({ children, color = '#a78bfa', icon = 'fa-solid fa-circle-info' }) {
-  return (
-    <div style={{
-      background: `rgba(255, 255, 255, 0.03)`,
-      border: `1px solid rgba(255, 255, 255, 0.06)`,
-      borderRadius: '12px',
-      padding: '10px 14px',
-      display: 'flex',
-      alignItems: 'center',
-      gap: '10px',
-      fontSize: '11px',
-      color: '#a1a1aa',
-      fontWeight: 500,
-      lineHeight: 1.4
-    }}>
-      <i className={icon} style={{ color, fontSize: '14px', flexShrink: 0 }} />
-      <div>{children}</div>
-    </div>
-  );
-}
-
-// Emoji Picker Component
-function EmojiPicker({ value, onChange }) {
+/* Portal EmojiPicker — Diverlin frosted popover with categories, hover feedback & clear action */
+function EmojiPicker({ value, onChange, lang = 'ru' }) {
+  const isRu = lang === 'ru';
   const [isOpen, setIsOpen] = useState(false);
-  const pickerRef = useRef(null);
+  const [triggerHover, setTriggerHover] = useState(false);
+  const [hoveredEmoji, setHoveredEmoji] = useState(null);
+  const [category, setCategory] = useState('gaming');
+  const [coords, setCoords] = useState({ top: 0, left: 0, openUp: false });
+  const triggerRef = useRef(null);
+  const menuRef = useRef(null);
+
+  const POPOVER_W = 276;
+  const POPOVER_H = 248;
+
+  const toggleOpen = () => {
+    if (!isOpen && triggerRef.current) {
+      const rect = triggerRef.current.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const openUp = spaceBelow < POPOVER_H && rect.top > spaceBelow;
+      const clampedLeft = Math.max(12, Math.min(rect.left, window.innerWidth - POPOVER_W - 12));
+      setCoords({
+        top: openUp ? rect.top - 8 : rect.bottom + 8,
+        left: clampedLeft,
+        openUp,
+      });
+    }
+    setIsOpen(v => !v);
+  };
 
   useEffect(() => {
-    function handleClickOutside(event) {
-      if (pickerRef.current && !pickerRef.current.contains(event.target)) {
-        setIsOpen(false);
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    if (!isOpen) return;
+    const handleOutside = (e) => {
+      if (triggerRef.current?.contains(e.target) || menuRef.current?.contains(e.target)) return;
+      setIsOpen(false);
+    };
+    const handleKey = (e) => {
+      if (e.key === 'Escape') setIsOpen(false);
+    };
+    window.addEventListener('pointerdown', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [isOpen]);
+
+  const activeCategory = EMOJI_CATEGORIES.find(c => c.id === category) || EMOJI_CATEGORIES[0];
 
   return (
-    <div ref={pickerRef} style={{ position: 'relative' }}>
+    <>
       <button
+        ref={triggerRef}
         type="button"
-        onClick={() => setIsOpen(!isOpen)}
+        onClick={toggleOpen}
+        onMouseEnter={() => setTriggerHover(true)}
+        onMouseLeave={() => setTriggerHover(false)}
+        aria-label={isRu ? 'Выбрать эмодзи статуса' : 'Select status emoji'}
+        aria-expanded={isOpen}
         style={{
-          background: 'rgba(255, 255, 255, 0.05)',
-          border: '1px solid rgba(255, 255, 255, 0.1)',
-          borderRadius: '10px',
-          width: '38px',
           height: '38px',
-          display: 'flex',
+          minWidth: '56px',
+          padding: '0 10px',
+          display: 'inline-flex',
           alignItems: 'center',
           justifyContent: 'center',
-          fontSize: '18px',
+          gap: '6px',
+          borderRadius: 'var(--dv-radius-md)',
+          background: isOpen || triggerHover ? 'rgba(255, 255, 255, 0.09)' : 'var(--dl-glass-subtle)',
+          border: `1px solid ${isOpen ? 'var(--dl-accent)' : triggerHover ? 'var(--dl-border-strong)' : 'var(--dl-border)'}`,
           cursor: 'pointer',
-          transition: 'all 0.2s',
+          flexShrink: 0,
+          transition: 'border-color var(--dv-duration-fast) var(--dv-ease), background-color var(--dv-duration-fast) var(--dv-ease)',
         }}
       >
-        {value || '🎮'}
+        <span style={{ fontSize: '17px', lineHeight: 1 }}>
+          {value || <i className="fa-regular fa-face-smile" style={{ fontSize: '14px', color: 'var(--dv-text-muted)' }} />}
+        </span>
+        <i
+          className="fa-solid fa-chevron-down"
+          style={{
+            fontSize: '9px',
+            color: isOpen ? 'var(--dl-accent)' : 'var(--dv-text-muted)',
+            transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+            transition: 'transform var(--dv-duration-fast) var(--dv-ease), color var(--dv-duration-fast) var(--dv-ease)',
+          }}
+        />
       </button>
 
-      {isOpen && (
-        <div style={{
-          position: 'absolute',
-          top: '46px',
-          left: 0,
-          zIndex: 100,
-          background: 'rgba(22, 22, 32, 0.95)',
-          backdropFilter: 'blur(16px)',
-          WebkitBackdropFilter: 'blur(16px)',
-          border: '1px solid rgba(255, 255, 255, 0.12)',
-          borderRadius: '14px',
-          padding: '10px',
-          display: 'grid',
-          gridTemplateColumns: 'repeat(4, 1fr)',
-          gap: '6px',
-          width: '160px',
-          boxShadow: '0 10px 25px rgba(0,0,0,0.5)',
-        }}>
-          {EMOJI_LIST.map((emoji) => (
-            <button
-              key={emoji}
-              type="button"
-              onClick={() => {
-                onChange(emoji);
-                setIsOpen(false);
-              }}
+      {isOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className="dl-glass-elevated"
+            style={{
+              position: 'fixed',
+              left: coords.left,
+              top: coords.openUp ? undefined : coords.top,
+              bottom: coords.openUp ? window.innerHeight - coords.top : undefined,
+              zIndex: 9999,
+              width: `${POPOVER_W}px`,
+              padding: '12px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+              background: 'rgba(16, 18, 26, 0.88)',
+              boxShadow: 'var(--dl-specular), 0 20px 44px rgba(0, 0, 0, 0.55)',
+            }}
+          >
+            {/* Шапка поповера */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+              <span className="dl-eyebrow">{isRu ? 'Эмодзи статуса' : 'Status Emoji'}</span>
+              {value && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange('');
+                    setIsOpen(false);
+                  }}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    padding: '2px 6px',
+                    borderRadius: 'var(--dv-radius-xs)',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    color: 'var(--dv-text-muted)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {isRu ? 'Убрать' : 'Clear'}
+                </button>
+              )}
+            </div>
+
+            {/* Переключатель категорий */}
+            <div
               style={{
-                background: value === emoji ? 'rgba(167, 139, 250, 0.2)' : 'rgba(255, 255, 255, 0.03)',
-                border: value === emoji ? '1px solid rgba(167, 139, 250, 0.4)' : '1px solid transparent',
-                borderRadius: '8px',
-                padding: '6px',
-                fontSize: '16px',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 1fr)',
+                gap: '4px',
+                padding: '3px',
+                borderRadius: 'var(--dv-radius-sm)',
+                background: 'rgba(255, 255, 255, 0.04)',
+                border: '1px solid var(--dl-border-subtle)',
               }}
             >
-              {emoji}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+              {EMOJI_CATEGORIES.map((cat) => {
+                const active = cat.id === activeCategory.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setCategory(cat.id)}
+                    style={{
+                      height: '26px',
+                      borderRadius: 'var(--dv-radius-xs)',
+                      border: 'none',
+                      background: active ? 'var(--dl-accent)' : 'transparent',
+                      color: active ? 'var(--dl-accent-fg)' : 'var(--dv-text-secondary)',
+                      fontSize: '11.5px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      transition: 'background-color var(--dv-duration-fast) var(--dv-ease), color var(--dv-duration-fast) var(--dv-ease)',
+                    }}
+                  >
+                    {isRu ? cat.labelRu : cat.labelEn}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Сетка эмодзи 6×3 */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(6, 1fr)',
+                gap: '4px',
+              }}
+            >
+              {activeCategory.items.map((emoji) => {
+                const selected = value === emoji;
+                const hovered = hoveredEmoji === emoji;
+                return (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onMouseEnter={() => setHoveredEmoji(emoji)}
+                    onMouseLeave={() => setHoveredEmoji(null)}
+                    onClick={() => {
+                      onChange(emoji);
+                      setIsOpen(false);
+                    }}
+                    style={{
+                      height: '36px',
+                      borderRadius: 'var(--dv-radius-sm)',
+                      background: selected
+                        ? 'var(--dl-accent-soft)'
+                        : hovered
+                        ? 'var(--dl-glass-hover)'
+                        : 'transparent',
+                      border: selected
+                        ? '1px solid var(--dl-accent)'
+                        : '1px solid transparent',
+                      fontSize: '18px',
+                      lineHeight: 1,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      transform: hovered ? 'scale(1.14)' : 'scale(1)',
+                      transition: 'transform var(--dv-duration-fast) var(--dv-ease), background-color var(--dv-duration-fast) var(--dv-ease), border-color var(--dv-duration-fast) var(--dv-ease)',
+                    }}
+                  >
+                    {emoji}
+                  </button>
+                );
+              })}
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
   );
 }
 
-// Minecraft Head Avatar Component
 function MinecraftAvatar({ skinDataUrl, size = 48 }) {
   const canvasRef = useRef(null);
 
@@ -142,6 +278,7 @@ function MinecraftAvatar({ skinDataUrl, size = 48 }) {
     if (!canvas || !skinDataUrl) return;
     const ctx = canvas.getContext('2d');
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.onload = () => {
       const s = img.width / 64;
       ctx.clearRect(0, 0, size, size);
@@ -154,35 +291,44 @@ function MinecraftAvatar({ skinDataUrl, size = 48 }) {
 
   if (!skinDataUrl) {
     return (
-      <div style={{
-        width: size, height: size, borderRadius: '12px',
-        background: 'rgba(167,139,250,0.15)', border: '2px solid rgba(167,139,250,0.3)',
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-      }}>
-        <i className="fa-solid fa-user" style={{ color: '#a78bfa', fontSize: size / 2.2 }} />
+      <div
+        style={{
+          width: size,
+          height: size,
+          borderRadius: 'var(--dv-radius-md)',
+          background: 'rgba(255,255,255,0.06)',
+          border: '1px solid var(--dl-border-strong)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <i className="fa-solid fa-user" style={{ color: 'var(--dv-text-secondary)', fontSize: size / 2.2 }} />
       </div>
     );
   }
 
   return (
-    <canvas ref={canvasRef} width={size} height={size}
+    <canvas
+      ref={canvasRef}
+      width={size}
+      height={size}
       style={{
-        borderRadius: '12px', imageRendering: 'pixelated',
-        border: '2px solid rgba(16,185,129,0.4)', display: 'block'
-      }} />
+        borderRadius: 'var(--dv-radius-md)',
+        imageRendering: 'pixelated',
+        display: 'block',
+      }}
+    />
   );
 }
 
-// 3D Skin Viewer Component
-function SkinViewer({ skinDataUrl, capeDataUrl, skinVariant, width = 150, height = 220, fillContainer = false, autoRotate = true, isWalking = true }) {
+function SkinViewer({ skinDataUrl, capeDataUrl, skinVariant, width = 180, height = 250, fillContainer = false, autoRotate = true, isWalking = true }) {
   const containerRef = useRef(null);
   const canvasRef = useRef(null);
   const viewerRef = useRef(null);
 
-  // ResizeObserver for fillContainer mode
   useEffect(() => {
     if (!fillContainer || !containerRef.current) return;
-
     const updateSize = () => {
       if (containerRef.current && viewerRef.current) {
         const { clientWidth, clientHeight } = containerRef.current;
@@ -191,29 +337,26 @@ function SkinViewer({ skinDataUrl, capeDataUrl, skinVariant, width = 150, height
         }
       }
     };
-
     updateSize();
     const observer = new ResizeObserver(updateSize);
     observer.observe(containerRef.current);
     return () => observer.disconnect();
   }, [fillContainer]);
 
-  // Create SkinViewer instance ONCE on mount
   useEffect(() => {
     if (!canvasRef.current) return;
-
     const initialW = (fillContainer && containerRef.current?.clientWidth) ? containerRef.current.clientWidth : width;
     const initialH = (fillContainer && containerRef.current?.clientHeight) ? containerRef.current.clientHeight : height;
 
     const viewer = new skinview3d.SkinViewer({
       canvas: canvasRef.current,
-      width: initialW || 300,
-      height: initialH || 400
+      width: initialW || 240,
+      height: initialH || 300,
     });
 
     viewer.autoRotate = autoRotate;
     viewer.autoRotateSpeed = 0.6;
-    viewer.zoom = fillContainer ? 0.9 : 0.95;
+    viewer.zoom = fillContainer ? 0.88 : 0.92;
     if (isWalking) {
       viewer.animation = new skinview3d.WalkingAnimation();
       viewer.animation.speed = 0.5;
@@ -222,35 +365,24 @@ function SkinViewer({ skinDataUrl, capeDataUrl, skinVariant, width = 150, height
     }
     viewer.renderer.setClearColor(0x000000, 0);
 
-    if (skinDataUrl) {
-      viewer.loadSkin(skinDataUrl, { model: skinVariant }).catch(() => {});
-    }
-    if (capeDataUrl) {
-      viewer.loadCape(capeDataUrl).catch(() => {});
-    }
+    if (skinDataUrl) viewer.loadSkin(skinDataUrl, { model: skinVariant }).catch(() => {});
+    if (capeDataUrl) viewer.loadCape(capeDataUrl).catch(() => {});
 
     viewerRef.current = viewer;
-
     return () => {
       viewer.dispose();
       viewerRef.current = null;
     };
   }, []);
 
-  // Sync fixed width/height when not in fillContainer mode
   useEffect(() => {
-    if (viewerRef.current && !fillContainer) {
-      viewerRef.current.setSize(width, height);
-    }
+    if (viewerRef.current && !fillContainer) viewerRef.current.setSize(width, height);
   }, [width, height, fillContainer]);
 
-  // Sync autoRotate
   useEffect(() => {
-    if (!viewerRef.current) return;
-    viewerRef.current.autoRotate = autoRotate;
+    if (viewerRef.current) viewerRef.current.autoRotate = autoRotate;
   }, [autoRotate]);
 
-  // Sync isWalking animation
   useEffect(() => {
     if (!viewerRef.current) return;
     if (isWalking) {
@@ -261,37 +393,31 @@ function SkinViewer({ skinDataUrl, capeDataUrl, skinVariant, width = 150, height
     }
   }, [isWalking]);
 
-  // Sync skinDataUrl and skinVariant
   useEffect(() => {
-    if (!viewerRef.current) return;
-    if (skinDataUrl) {
+    if (viewerRef.current && skinDataUrl) {
       viewerRef.current.loadSkin(skinDataUrl, { model: skinVariant }).catch(() => {});
     }
   }, [skinDataUrl, skinVariant]);
 
-  // Sync capeDataUrl
   useEffect(() => {
     if (!viewerRef.current) return;
-    if (capeDataUrl) {
-      viewerRef.current.loadCape(capeDataUrl).catch(() => {});
-    } else {
-      viewerRef.current.loadCape(null);
-    }
+    if (capeDataUrl) viewerRef.current.loadCape(capeDataUrl).catch(() => {});
+    else viewerRef.current.loadCape(null);
   }, [capeDataUrl]);
 
   if (fillContainer) {
     return (
       <div ref={containerRef} style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', position: 'relative' }}>
-        <canvas ref={canvasRef} style={{ display: 'block', borderRadius: '16px' }} />
+        <canvas ref={canvasRef} style={{ display: 'block', borderRadius: 'var(--dv-radius-md)' }} />
       </div>
     );
   }
 
-  return <canvas ref={canvasRef} style={{ display: 'block', borderRadius: '14px' }} />;
+  return <canvas ref={canvasRef} style={{ display: 'block', borderRadius: 'var(--dv-radius-md)' }} />;
 }
 
-// INLINE 2FA SETUP PAGE VIEW (No modal popups!)
 function TwoFactorSetupView({ setupData, onBack, onComplete, lang }) {
+  const isRu = lang === 'ru';
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -300,18 +426,15 @@ function TwoFactorSetupView({ setupData, onBack, onComplete, lang }) {
 
   const handleEnable = async () => {
     if (code.length !== 6) {
-      setError(lang === 'ru' ? 'Введите 6-значный код' : 'Enter 6-digit code');
+      setError(isRu ? 'Введите 6-значный код' : 'Enter 6-digit code');
       return;
     }
     setLoading(true);
     setError('');
     try {
       const res = await window.electronAPI.enable2FA(setupData.secret, code.trim(), setupData.backupCodes);
-      if (res.success) {
-        onComplete();
-      } else {
-        setError(res.error || (lang === 'ru' ? 'Неверный код 2FA' : 'Invalid 2FA code'));
-      }
+      if (res.success) onComplete();
+      else setError(res.error || (isRu ? 'Неверный код 2FA' : 'Invalid 2FA code'));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -319,100 +442,57 @@ function TwoFactorSetupView({ setupData, onBack, onComplete, lang }) {
     }
   };
 
-  const copySecret = () => {
-    if (setupData?.secret) {
-      navigator.clipboard.writeText(setupData.secret);
-      setCopiedSecret(true);
-      setTimeout(() => setCopiedSecret(false), 2000);
-    }
-  };
-
-  const copyBackupCodes = () => {
-    if (setupData?.backupCodes) {
-      navigator.clipboard.writeText(setupData.backupCodes.join('\n'));
-      setCopiedBackup(true);
-      setTimeout(() => setCopiedBackup(false), 2000);
-    }
-  };
-
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      {/* Header with Back Button */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '12px' }}>
+    <GlassPanel variant="elevated" padding="18px" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--dl-border)', paddingBottom: '12px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <i className="fa-solid fa-qrcode" style={{ color: '#c084fc', fontSize: '18px' }} />
-          <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 900, color: '#fff', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-            {lang === 'ru' ? 'Настройка двухфакторной аутентификации (2FA)' : 'Setup Two-Factor Authentication (2FA)'}
+          <i className="fa-solid fa-qrcode" style={{ color: 'var(--dl-accent)', fontSize: '18px' }} />
+          <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
+            {isRu ? 'Настройка 2FA защиты' : 'Setup Two-Factor Auth'}
           </h3>
         </div>
-        <motion.button
-          whileTap={{ opacity: 0.85 }}
-          onClick={onBack}
-          style={{
-            background: 'rgba(255, 255, 255, 0.05)',
-            border: '1px solid rgba(255, 255, 255, 0.1)',
-            color: '#a1a1aa',
-            padding: '6px 14px',
-            borderRadius: '9px',
-            fontSize: '11px',
-            fontWeight: 800,
-            cursor: 'pointer',
-            fontFamily: 'Montserrat',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px'
-          }}
-        >
-          <i className="fa-solid fa-arrow-left" />
-          {lang === 'ru' ? 'Назад в настройки' : 'Back to Settings'}
-        </motion.button>
+        <DvButton variant="ghost" size="sm" icon="fa-arrow-left" onClick={onBack}>
+          {isRu ? 'Назад' : 'Back'}
+        </DvButton>
       </div>
 
-      {/* Step 1: Scan QR */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-        <span style={{ fontSize: '12px', color: '#c4b5fd', fontWeight: 800 }}>
-          1. {lang === 'ru' ? 'Отсканируйте QR-код в приложении аутентификации:' : 'Scan QR code in your authenticator app:'}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        <span className="dl-eyebrow">
+          1. {isRu ? 'Отсканируйте QR-код в приложении аутентификации' : 'Scan QR code in authenticator app'}
         </span>
-        <div style={{ display: 'flex', gap: '16px', alignItems: 'center', background: 'rgba(255,255,255,0.03)', padding: '14px', borderRadius: '14px', border: '1px solid rgba(255,255,255,0.07)' }}>
+        <div className="dl-glass-subtle" style={{ padding: '14px', display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
           {setupData.qrCodeUrl && (
-            <img src={setupData.qrCodeUrl} alt="QR Code" style={{ width: '120px', height: '120px', borderRadius: '10px', background: '#fff', padding: '6px', flexShrink: 0 }} />
+            <img src={setupData.qrCodeUrl} alt="QR Code" style={{ width: '112px', height: '112px', borderRadius: 'var(--dv-radius-md)', background: '#fff', padding: '6px', flexShrink: 0 }} />
           )}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}>
-            <span style={{ fontSize: '10px', color: '#71717a', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-              {lang === 'ru' ? 'Ключ для ручного ввода:' : 'Manual Secret:'}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1, minWidth: '180px' }}>
+            <span style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)' }}>
+              {isRu ? 'Ключ для ручного ввода:' : 'Manual Secret:'}
             </span>
-            <div style={{ fontSize: '12px', fontFamily: 'monospace', fontWeight: 800, color: '#c084fc', wordBreak: 'break-all', background: 'rgba(0,0,0,0.4)', padding: '8px 10px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.08)' }}>
+            <div className="dl-mono" style={{ fontSize: '12px', fontWeight: 700, color: 'var(--dl-accent)', wordBreak: 'break-all', background: 'rgba(0,0,0,0.35)', padding: '8px 10px', borderRadius: 'var(--dv-radius-sm)', border: '1px solid var(--dl-border)' }}>
               {setupData.secret}
             </div>
-            <motion.button
-              whileTap={{ opacity: 0.85 }}
-              onClick={copySecret}
-              style={{
-                background: 'rgba(192, 132, 252, 0.12)',
-                border: '1px solid rgba(192, 132, 252, 0.3)',
-                color: '#c084fc',
-                padding: '5px 12px',
-                borderRadius: '8px',
-                fontSize: '11px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                width: 'fit-content'
+            <DvButton
+              variant="secondary"
+              size="sm"
+              icon={copiedSecret ? 'fa-check' : 'fa-copy'}
+              onClick={() => {
+                if (setupData?.secret) {
+                  navigator.clipboard.writeText(setupData.secret);
+                  setCopiedSecret(true);
+                  setTimeout(() => setCopiedSecret(false), 2000);
+                }
               }}
+              style={{ width: 'fit-content' }}
             >
-              <i className={`fa-solid ${copiedSecret ? 'fa-check' : 'fa-copy'}`} />
-              {copiedSecret ? (lang === 'ru' ? 'Скопировано!' : 'Copied!') : (lang === 'ru' ? 'Скопировать ключ' : 'Copy key')}
-            </motion.button>
+              {copiedSecret ? (isRu ? 'Скопировано!' : 'Copied!') : (isRu ? 'Скопировать ключ' : 'Copy key')}
+            </DvButton>
           </div>
         </div>
       </div>
 
-      {/* Step 2: Code Input */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-        <span style={{ fontSize: '12px', color: '#c4b5fd', fontWeight: 800 }}>
-          2. {lang === 'ru' ? 'Введите 6-значный код подтверждения:' : 'Enter 6-digit verification code:'}
+        <span className="dl-eyebrow">
+          2. {isRu ? 'Введите 6-значный код подтверждения' : 'Enter 6-digit verification code'}
         </span>
         <input
           type="text"
@@ -420,58 +500,33 @@ function TwoFactorSetupView({ setupData, onBack, onComplete, lang }) {
           placeholder="000000"
           value={code}
           onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
-          style={{
-            background: 'rgba(255, 255, 255, 0.05)',
-            border: '1px solid rgba(192, 132, 252, 0.4)',
-            borderRadius: '12px',
-            color: '#fff',
-            padding: '10px',
-            fontSize: '20px',
-            fontWeight: 900,
-            letterSpacing: '8px',
-            textAlign: 'center',
-            outline: 'none',
-            fontFamily: 'Montserrat'
-          }}
+          className="dl-mono"
+          style={{ fontSize: '18px', fontWeight: 700, letterSpacing: '8px', textAlign: 'center' }}
         />
       </div>
 
-      {/* Step 3: Backup Codes */}
       {setupData.backupCodes && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '12px', color: '#c4b5fd', fontWeight: 800 }}>
-              3. {lang === 'ru' ? 'Сохраните резервные коды:' : 'Save backup codes:'}
+            <span className="dl-eyebrow">
+              3. {isRu ? 'Резервные коды восстановления' : 'Backup recovery codes'}
             </span>
-            <button
-              onClick={copyBackupCodes}
-              style={{
-                background: 'transparent',
-                border: 'none',
-                color: '#c084fc',
-                fontSize: '11px',
-                fontWeight: 800,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px'
+            <DvButton
+              variant="ghost"
+              size="sm"
+              icon={copiedBackup ? 'fa-check' : 'fa-copy'}
+              onClick={() => {
+                navigator.clipboard.writeText(setupData.backupCodes.join('\n'));
+                setCopiedBackup(true);
+                setTimeout(() => setCopiedBackup(false), 2000);
               }}
             >
-              <i className={`fa-solid ${copiedBackup ? 'fa-check' : 'fa-copy'}`} />
-              {copiedBackup ? (lang === 'ru' ? 'Скопированы!' : 'Copied!') : (lang === 'ru' ? 'Скопировать все' : 'Copy all')}
-            </button>
+              {copiedBackup ? (isRu ? 'Скопированы!' : 'Copied!') : (isRu ? 'Скопировать все' : 'Copy all')}
+            </DvButton>
           </div>
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(4, 1fr)',
-            gap: '6px',
-            background: 'rgba(0,0,0,0.4)',
-            padding: '10px',
-            borderRadius: '10px',
-            border: '1px solid rgba(255,255,255,0.08)'
-          }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', background: 'rgba(0,0,0,0.35)', padding: '10px', borderRadius: 'var(--dv-radius-md)', border: '1px solid var(--dl-border)' }}>
             {setupData.backupCodes.map((c, i) => (
-              <div key={i} style={{ fontSize: '11px', fontFamily: 'monospace', fontWeight: 800, color: '#e4e4e7', textAlign: 'center' }}>
+              <div key={i} className="dl-mono" style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--dv-text-primary)', textAlign: 'center' }}>
                 {c}
               </div>
             ))}
@@ -480,49 +535,27 @@ function TwoFactorSetupView({ setupData, onBack, onComplete, lang }) {
       )}
 
       {error && (
-        <div style={{ color: '#f87171', fontSize: '12px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
+        <div style={{ color: 'var(--dv-danger)', fontSize: '12.5px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
           <i className="fa-solid fa-triangle-exclamation" /> {error}
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: '10px', marginTop: '4px' }}>
-        <motion.button
-          whileTap={{ opacity: 0.85 }}
-          onClick={handleEnable}
-          disabled={loading}
-          style={{
-            flex: 1,
-            background: 'linear-gradient(135deg, #a78bfa, #7c3aed)',
-            border: 'none',
-            color: '#fff',
-            padding: '10px',
-            borderRadius: '10px',
-            fontWeight: 800,
-            fontSize: '12px',
-            cursor: loading ? 'wait' : 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '8px'
-          }}
-        >
-          {loading ? <i className="fa-solid fa-spinner fa-spin" /> : <i className="fa-solid fa-shield-halved" />}
-          {lang === 'ru' ? 'Подтвердить и включить 2FA' : 'Confirm & Enable 2FA'}
-        </motion.button>
-      </div>
-    </div>
+      <DvButton variant="primary" full icon="fa-shield-halved" loading={loading} onClick={handleEnable}>
+        {isRu ? 'Подтвердить и включить 2FA' : 'Confirm & Enable 2FA'}
+      </DvButton>
+    </GlassPanel>
   );
 }
 
-// INLINE 2FA DISABLE PAGE VIEW (No modal popups!)
 function TwoFactorDisableView({ onBack, onComplete, lang }) {
+  const isRu = lang === 'ru';
   const [authInput, setAuthInput] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
   const handleDisable = async () => {
     if (!authInput.trim()) {
-      setError(lang === 'ru' ? 'Введите текущий пароль или 6-значный код' : 'Enter current password or 6-digit code');
+      setError(isRu ? 'Введите текущий пароль или 6-значный код' : 'Enter current password or 6-digit code');
       return;
     }
     setLoading(true);
@@ -533,11 +566,8 @@ function TwoFactorDisableView({ onBack, onComplete, lang }) {
         isCode ? null : authInput.trim(),
         isCode ? authInput.trim() : null
       );
-      if (res.success) {
-        onComplete();
-      } else {
-        setError(res.error || (lang === 'ru' ? 'Неверный пароль или код 2FA' : 'Invalid password or 2FA code'));
-      }
+      if (res.success) onComplete();
+      else setError(res.error || (isRu ? 'Неверный пароль или код 2FA' : 'Invalid password or 2FA code'));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -546,97 +576,49 @@ function TwoFactorDisableView({ onBack, onComplete, lang }) {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '12px' }}>
+    <GlassPanel variant="elevated" padding="18px" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--dl-border)', paddingBottom: '12px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <i className="fa-solid fa-unlock" style={{ color: '#ef4444', fontSize: '18px' }} />
-          <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 900, color: '#fff', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-            {lang === 'ru' ? 'Отключение двухфакторной аутентификации (2FA)' : 'Disable Two-Factor Authentication (2FA)'}
+          <i className="fa-solid fa-unlock" style={{ color: 'var(--dv-danger)', fontSize: '17px' }} />
+          <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
+            {isRu ? 'Отключение 2FA защиты' : 'Disable 2FA Auth'}
           </h3>
         </div>
-        <motion.button
-          whileTap={{ opacity: 0.85 }}
-          onClick={onBack}
-          style={{
-            background: 'rgba(255, 255, 255, 0.05)',
-            border: '1px solid rgba(255, 255, 255, 0.1)',
-            color: '#a1a1aa',
-            padding: '6px 14px',
-            borderRadius: '9px',
-            fontSize: '11px',
-            fontWeight: 800,
-            cursor: 'pointer',
-            fontFamily: 'Montserrat',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px'
-          }}
-        >
-          <i className="fa-solid fa-arrow-left" />
-          {lang === 'ru' ? 'Назад в настройки' : 'Back to Settings'}
-        </motion.button>
+        <DvButton variant="ghost" size="sm" icon="fa-arrow-left" onClick={onBack}>
+          {isRu ? 'Назад' : 'Back'}
+        </DvButton>
       </div>
 
-      <span style={{ fontSize: '12px', color: '#a1a1aa', fontWeight: 600 }}>
-        {lang === 'ru' ? 'Для подтверждения отключения 2FA введите текущий пароль от аккаунта или 6-значный код из приложения:' : 'To confirm disabling 2FA, enter your account password or 6-digit app code:'}
+      <span style={{ fontSize: '12.5px', color: 'var(--dv-text-secondary)' }}>
+        {isRu
+          ? 'Для подтверждения введите текущий пароль от аккаунта или 6-значный код из приложения:'
+          : 'To confirm disabling 2FA, enter your account password or 6-digit app code:'}
       </span>
 
       <input
         type="password"
-        placeholder={lang === 'ru' ? 'Пароль или 2FA код...' : 'Password or 2FA code...'}
+        placeholder={isRu ? 'Пароль или 2FA код...' : 'Password or 2FA code...'}
         value={authInput}
         onChange={(e) => setAuthInput(e.target.value)}
-        style={{
-          background: 'rgba(255, 255, 255, 0.05)',
-          border: '1px solid rgba(255, 255, 255, 0.1)',
-          borderRadius: '12px',
-          color: '#fff',
-          padding: '12px 14px',
-          fontSize: '13px',
-          fontWeight: 600,
-          outline: 'none',
-          fontFamily: 'Montserrat'
-        }}
       />
 
       {error && (
-        <div style={{ color: '#f87171', fontSize: '12px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
+        <div style={{ color: 'var(--dv-danger)', fontSize: '12.5px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
           <i className="fa-solid fa-triangle-exclamation" /> {error}
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: '10px', marginTop: '6px' }}>
-        <motion.button
-          whileTap={{ opacity: 0.85 }}
-          onClick={handleDisable}
-          disabled={loading}
-          style={{
-            flex: 1,
-            background: 'rgba(239, 68, 68, 0.15)',
-            border: '1px solid rgba(239, 68, 68, 0.35)',
-            color: '#f87171',
-            padding: '10px',
-            borderRadius: '10px',
-            fontWeight: 800,
-            fontSize: '12px',
-            cursor: loading ? 'wait' : 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '8px'
-          }}
-        >
-          {loading ? <i className="fa-solid fa-spinner fa-spin" /> : <i className="fa-solid fa-trash-can" />}
-          {lang === 'ru' ? 'Отключить защиту 2FA' : 'Disable 2FA Protection'}
-        </motion.button>
-      </div>
-    </div>
+      <DvButton variant="danger" full icon="fa-trash-can" loading={loading} onClick={handleDisable}>
+        {isRu ? 'Отключить защиту 2FA' : 'Disable 2FA Protection'}
+      </DvButton>
+    </GlassPanel>
   );
 }
 
-// MAIN PROFILE PAGE COMPONENT
 export default function ProfilePage({ profile: initialProfile, isOwnProfile = true, onBack, onLogout, currentPack, onProfileUpdate, showConfirm, showAlert }) {
   const { t, lang } = useTranslation();
+  const isRu = lang === 'ru';
+
   const [profile, setProfile] = useState(initialProfile);
   const [authServerUrl, setAuthServerUrl] = useState('https://mcauth.diverlin.ru');
   const [skinUrl, setSkinUrl] = useState(null);
@@ -653,13 +635,11 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
     }
   }, []);
 
-  // Active view tab: 'style' | 'skin' | 'security' | '2fa_setup' | '2fa_disable'
   const [activeTab, setActiveTab] = useState('style');
   const [studioAutoRotate, setStudioAutoRotate] = useState(true);
   const [studioIsWalking, setStudioIsWalking] = useState(true);
   const [isPreviewMode, setIsPreviewMode] = useState(false);
 
-  // Customization States
   const [bioText, setBioText] = useState(profile.bio || '');
   const [statusEmoji, setStatusEmoji] = useState(profile.status_emoji || '🎮');
   const [statusText, setStatusText] = useState(profile.status_text || '');
@@ -670,7 +650,6 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
   const [avatarBorderColor, setAvatarBorderColor] = useState(profile.avatar_border_color || '#a78bfa');
   const [skinVariant, setSkinVariant] = useState(profile.skin_model || 'classic');
 
-  // Password States
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -678,11 +657,8 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
 
-  // 2FA Security states
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(!!profile.two_factor_enabled);
   const [setupData, setSetupData] = useState(null);
-
-
 
   const handleStart2FA = async () => {
     try {
@@ -691,14 +667,13 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
         setSetupData(res);
         setActiveTab('2fa_setup');
       } else {
-        showAlert(t('error'), res.error || 'Не удалось запросить секрет 2FA');
+        showAlert(t('error'), res.error || (isRu ? 'Не удалось запросить секрет 2FA' : 'Failed to initialize 2FA'));
       }
     } catch (err) {
       showAlert(t('error'), err.message);
     }
   };
 
-  // Sync profile update with local state
   useEffect(() => {
     setProfile(initialProfile);
     setBioText(initialProfile.bio || '');
@@ -710,6 +685,7 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
     setAvatarUrl(initialProfile.avatar_url || '');
     setSkinVariant(initialProfile.skin_model || 'classic');
     setTwoFactorEnabled(!!initialProfile.two_factor_enabled);
+    if (initialProfile.avatar_border_color) setAvatarBorderColor(initialProfile.avatar_border_color);
   }, [initialProfile]);
 
   const onProfileUpdateRef = useRef(onProfileUpdate);
@@ -717,7 +693,6 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
     onProfileUpdateRef.current = onProfileUpdate;
   }, [onProfileUpdate]);
 
-  // Refresh profile logic
   const fetchUpdatedProfile = useCallback(async () => {
     if (profile.isOffline) return;
     try {
@@ -726,12 +701,11 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
       if (cacheFile && cacheFile.webToken && cacheFile.webToken !== 'offline' && !cacheFile.isOffline) {
         const targetUuid = profile.uuid;
         const response = await fetch(`${url}/api/profile?uuid=${targetUuid}`, {
-          headers: { 'Authorization': `Bearer ${cacheFile.webToken}` }
+          headers: { Authorization: `Bearer ${cacheFile.webToken}` },
         });
         if (response.ok) {
           const updated = await response.json();
           setProfile(updated);
-
           setBioText(updated.bio || '');
           setStatusEmoji(updated.status_emoji || '🎮');
           setStatusText(updated.status_text || '');
@@ -741,10 +715,8 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
           setAvatarUrl(updated.avatar_url || '');
           setSkinVariant(updated.skin_model || 'classic');
           setTwoFactorEnabled(!!updated.two_factor_enabled);
-
-          if (onProfileUpdateRef.current) {
-            onProfileUpdateRef.current(updated);
-          }
+          if (updated.avatar_border_color) setAvatarBorderColor(updated.avatar_border_color);
+          if (onProfileUpdateRef.current) onProfileUpdateRef.current(updated);
         }
       }
     } catch (e) {
@@ -752,7 +724,6 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
     }
   }, [profile.uuid, profile.isOffline]);
 
-  // Load profile skin/cape data
   const loadSkinData = useCallback(async () => {
     if (!profile) return;
     setLoading(true);
@@ -760,18 +731,14 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
       const skinVal = profile.skin_url;
       const capeVal = profile.cape_url;
       if (skinVal) {
-        const absoluteSkin = skinVal.startsWith('http') ? skinVal : (authServerUrl + skinVal);
-        setSkinUrl(absoluteSkin);
+        setSkinUrl(skinVal.startsWith('http') ? skinVal : (authServerUrl + skinVal));
       } else {
         const steveResult = await window.electronAPI.getDefaultSkin();
-        if (steveResult.success) {
-          setSkinUrl(steveResult.skinDataUrl);
-        }
+        if (steveResult.success) setSkinUrl(steveResult.skinDataUrl);
       }
 
       if (capeVal) {
-        const absoluteCape = capeVal.startsWith('http') ? capeVal : (authServerUrl + capeVal);
-        setCapeUrl(absoluteCape);
+        setCapeUrl(capeVal.startsWith('http') ? capeVal : (authServerUrl + capeVal));
       } else {
         setCapeUrl(null);
       }
@@ -790,65 +757,55 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
     loadSkinData();
   }, [loadSkinData]);
 
-  // Skin upload handler
   const handleUploadSkin = async () => {
     setUploadStatus(null);
     try {
       const result = await window.electronAPI.uploadSkin(currentPack?.clientDir, profile.username || profile.name);
       if (result.success) {
-        setUploadStatus({ type: 'success', text: lang === 'ru' ? 'Скин успешно загружен на сервер!' : 'Skin uploaded successfully!' });
+        setUploadStatus({ type: 'success', text: isRu ? 'Скин успешно загружен на сервер!' : 'Skin uploaded successfully!' });
         const updatedFields = { skin_url: result.skinUrl };
         setProfile(prev => ({ ...prev, ...updatedFields }));
-        if (onProfileUpdate) {
-          onProfileUpdate(updatedFields);
-        }
+        if (onProfileUpdate) onProfileUpdate(updatedFields);
       } else if (result.error !== 'Выбор отменен') {
-        setUploadStatus({ type: 'error', text: result.error || (lang === 'ru' ? 'Ошибка загрузки скина' : 'Skin upload error') });
+        setUploadStatus({ type: 'error', text: result.error || (isRu ? 'Ошибка загрузки скина' : 'Skin upload error') });
       }
     } catch (err) {
       setUploadStatus({ type: 'error', text: err.message });
     }
   };
 
-  // Cape upload handler
   const handleUploadCape = async () => {
     setUploadStatus(null);
     try {
       const result = await window.electronAPI.uploadCape(currentPack?.clientDir, profile.username || profile.name);
       if (result.success) {
-        setUploadStatus({ type: 'success', text: lang === 'ru' ? 'Плащ успешно загружен на сервер!' : 'Cape uploaded successfully!' });
+        setUploadStatus({ type: 'success', text: isRu ? 'Плащ успешно загружен на сервер!' : 'Cape uploaded successfully!' });
         const updatedFields = { cape_url: result.capeUrl };
         setProfile(prev => ({ ...prev, ...updatedFields }));
-        if (onProfileUpdate) {
-          onProfileUpdate(updatedFields);
-        }
+        if (onProfileUpdate) onProfileUpdate(updatedFields);
       } else if (result.error !== 'Выбор отменен') {
-        setUploadStatus({ type: 'error', text: result.error || (lang === 'ru' ? 'Ошибка загрузки плаща' : 'Cape upload error') });
+        setUploadStatus({ type: 'error', text: result.error || (isRu ? 'Ошибка загрузки плаща' : 'Cape upload error') });
       }
     } catch (err) {
       setUploadStatus({ type: 'error', text: err.message });
     }
   };
 
-  // Copy UUID
   const handleCopyUuid = () => {
     navigator.clipboard.writeText(profile.uuid);
     setCopiedUuid(true);
     setTimeout(() => setCopiedUuid(false), 2000);
   };
 
-  // Save customization changes
   const saveCustomization = async (fields) => {
     try {
       const res = await window.electronAPI.updateProfileCustomization(fields);
       if (res.success) {
         setProfile(prev => ({ ...prev, ...res.user }));
-        if (onProfileUpdate) {
-          onProfileUpdate(res.user);
-        }
+        if (onProfileUpdate) onProfileUpdate(res.user);
         return true;
       } else {
-        showAlert(t('error'), res.error || 'Ошибка обновления кастомизации');
+        showAlert(t('error'), res.error || (isRu ? 'Ошибка обновления кастомизации' : 'Customization update failed'));
         return false;
       }
     } catch (err) {
@@ -857,24 +814,20 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
     }
   };
 
-  // Handle Preset Background Selection
   const handleSelectPreset = async (presetId) => {
     setProfileBgType('preset');
     setProfileBgValue(presetId);
     await saveCustomization({ profile_bg_type: 'preset', profile_bg_value: presetId });
   };
 
-  // Handle Custom Background Upload
   const handleUploadBackground = async () => {
     try {
       const res = await window.electronAPI.uploadBackground();
       if (res.success) {
         setProfileBgType('custom');
         setProfileBgValue(res.profile_bg_value);
-        setUploadStatus({ type: 'success', text: lang === 'ru' ? 'Фон профиля успешно обновлен!' : 'Profile background updated!' });
-        if (onProfileUpdate) {
-          onProfileUpdate({ profile_bg_type: 'custom', profile_bg_value: res.profile_bg_value });
-        }
+        setUploadStatus({ type: 'success', text: isRu ? 'Фон профиля успешно обновлён!' : 'Profile background updated!' });
+        if (onProfileUpdate) onProfileUpdate({ profile_bg_type: 'custom', profile_bg_value: res.profile_bg_value });
       } else if (res.error !== 'Выбор отменен') {
         setUploadStatus({ type: 'error', text: res.error });
       }
@@ -883,17 +836,14 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
     }
   };
 
-  // Handle Custom Avatar Upload
   const handleUploadAvatar = async () => {
     try {
       const res = await window.electronAPI.uploadAvatar();
       if (res.success) {
         setAvatarType('custom');
         setAvatarUrl(res.avatar_url);
-        setUploadStatus({ type: 'success', text: lang === 'ru' ? 'Аватар профиля успешно обновлен!' : 'Profile avatar updated!' });
-        if (onProfileUpdate) {
-          onProfileUpdate({ avatar_type: 'custom', avatar_url: res.avatar_url });
-        }
+        setUploadStatus({ type: 'success', text: isRu ? 'Аватар профиля успешно обновлён!' : 'Profile avatar updated!' });
+        if (onProfileUpdate) onProfileUpdate({ avatar_type: 'custom', avatar_url: res.avatar_url });
       } else if (res.error !== 'Выбор отменен') {
         setUploadStatus({ type: 'error', text: res.error });
       }
@@ -902,47 +852,42 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
     }
   };
 
-  // Handle Avatar Type switch
   const handleSwitchAvatarType = async (type) => {
     setAvatarType(type);
     await saveCustomization({ avatar_type: type });
   };
 
-  // Handle Skin model variant change (Classic vs Slim)
-  const handleToggleSkinVariant = async () => {
-    const nextVariant = skinVariant === 'classic' ? 'slim' : 'classic';
+  const handleToggleSkinVariant = async (targetVariant) => {
+    const nextVariant = targetVariant || (skinVariant === 'classic' ? 'slim' : 'classic');
+    if (nextVariant === skinVariant) return;
     setSkinVariant(nextVariant);
     await saveCustomization({ skin_model: nextVariant });
   };
 
-  // Save status text and bio
   const handleSaveStatus = async () => {
     await saveCustomization({
       status_emoji: statusEmoji,
       status_text: statusText,
       bio: bioText,
-      avatar_border_color: avatarBorderColor
+      avatar_border_color: avatarBorderColor,
     });
-    setUploadStatus({ type: 'success', text: lang === 'ru' ? 'Профиль успешно сохранен!' : 'Profile saved successfully!' });
+    setUploadStatus({ type: 'success', text: isRu ? 'Профиль успешно сохранён!' : 'Profile saved successfully!' });
   };
 
-  // Handle Border Color selection
   const handleSelectBorderColor = async (color) => {
     setAvatarBorderColor(color);
     await saveCustomization({ avatar_border_color: color });
   };
 
-
-  // Link/Unlink Google Auth
   const handleLinkGoogle = async () => {
     setGoogleLoading(true);
     try {
       const result = await window.electronAPI.startGoogleAuth('link');
       if (result.success) {
         await fetchUpdatedProfile();
-        setUploadStatus({ type: 'success', text: lang === 'ru' ? `Google аккаунт ${result.email} привязан!` : `Google account ${result.email} linked!` });
+        setUploadStatus({ type: 'success', text: isRu ? `Google аккаунт ${result.email} привязан!` : `Google account ${result.email} linked!` });
       } else {
-        showAlert(t('error'), result.error || 'Ошибка привязки Google');
+        showAlert(t('error'), result.error || (isRu ? 'Ошибка привязки Google' : 'Google link error'));
       }
     } catch (e) {
       showAlert(t('error'), e.message);
@@ -953,8 +898,8 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
 
   const handleUnlinkGoogle = async () => {
     const confirmed = await showConfirm(
-      lang === 'ru' ? 'Отвязать Google?' : 'Unlink Google?',
-      lang === 'ru' ? 'Вы уверены, что хотите отвязать Google аккаунт?' : 'Are you sure you want to unlink Google account?'
+      isRu ? 'Отвязать Google?' : 'Unlink Google?',
+      isRu ? 'Вы уверены, что хотите отвязать Google аккаунт?' : 'Are you sure you want to unlink Google account?'
     );
     if (!confirmed) return;
     setGoogleLoading(true);
@@ -962,9 +907,9 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
       const result = await window.electronAPI.unlinkGoogle();
       if (result.success) {
         await fetchUpdatedProfile();
-        setUploadStatus({ type: 'success', text: lang === 'ru' ? 'Google аккаунт успешно отвязан!' : 'Google account unlinked!' });
+        setUploadStatus({ type: 'success', text: isRu ? 'Google аккаунт успешно отвязан!' : 'Google account unlinked!' });
       } else {
-        showAlert(t('error'), result.error || 'Ошибка отвязки Google');
+        showAlert(t('error'), result.error || (isRu ? 'Ошибка отвязки Google' : 'Google unlink error'));
       }
     } catch (e) {
       showAlert(t('error'), e.message);
@@ -973,16 +918,15 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
     }
   };
 
-  // Save Password
   const handleSavePassword = async (e) => {
     e.preventDefault();
     setPasswordStatus(null);
     if (newPassword.length < 4) {
-      setPasswordStatus({ type: 'error', text: lang === 'ru' ? 'Пароль должен быть не менее 4 символов' : 'Password must be at least 4 characters' });
+      setPasswordStatus({ type: 'error', text: isRu ? 'Пароль должен быть не менее 4 символов' : 'Password must be at least 4 characters' });
       return;
     }
     if (newPassword !== confirmPassword) {
-      setPasswordStatus({ type: 'error', text: lang === 'ru' ? 'Пароли не совпадают' : 'Passwords do not match' });
+      setPasswordStatus({ type: 'error', text: isRu ? 'Пароли не совпадают' : 'Passwords do not match' });
       return;
     }
 
@@ -990,12 +934,12 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
     try {
       const res = await window.electronAPI.changePassword(oldPassword, newPassword);
       if (res.success) {
-        setPasswordStatus({ type: 'success', text: lang === 'ru' ? 'Пароль успешно изменен!' : 'Password changed successfully!' });
+        setPasswordStatus({ type: 'success', text: isRu ? 'Пароль успешно изменён!' : 'Password changed successfully!' });
         setOldPassword('');
         setNewPassword('');
         setConfirmPassword('');
       } else {
-        setPasswordStatus({ type: 'error', text: res.error || (lang === 'ru' ? 'Ошибка смены пароля' : 'Password change error') });
+        setPasswordStatus({ type: 'error', text: res.error || (isRu ? 'Ошибка смены пароля' : 'Password change error') });
       }
     } catch (err) {
       setPasswordStatus({ type: 'error', text: err.message });
@@ -1004,967 +948,660 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
     }
   };
 
-  const inputStyle = {
-    background: 'rgba(255, 255, 255, 0.05)',
-    border: '1px solid rgba(255, 255, 255, 0.1)',
-    borderRadius: '12px',
-    color: '#fff',
-    padding: '10px 14px',
-    outline: 'none',
-    fontFamily: 'Montserrat',
-    fontSize: '12px',
-    fontWeight: 600,
-    width: '100%',
-    boxSizing: 'border-box',
-    transition: 'border-color 0.2s',
-  };
-
   const currentBgStyle = profileBgType === 'preset'
     ? { background: PRESET_GRADIENTS[profileBgValue] || PRESET_GRADIENTS['preset-1'] }
     : { backgroundImage: `url(${getAvatarUrl(profileBgValue)})`, backgroundSize: 'cover', backgroundPosition: 'center' };
 
   const finalAvatarUrl = getAvatarUrl(avatarUrl);
+  const resolvedBorder = avatarBorderColor || profile.avatar_border_color || 'var(--dl-border-strong)';
+
+  const pageTitle = isOwnProfile
+    ? isPreviewMode
+      ? (isRu ? 'Предпросмотр профиля' : 'Profile Preview')
+      : (isRu ? 'Личный кабинет' : 'Account Panel')
+    : (isRu ? 'Профиль игрока' : 'Player Profile');
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
-      
-      {/* Header section (FIXED AT TOP) */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px', flexShrink: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '15px' }}>
-          {!isOwnProfile && (
-            <motion.button
-              whileTap={{ opacity: 0.85 }}
-              onClick={onBack}
-              style={{
-                background: 'rgba(255, 255, 255, 0.05)',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
-                color: '#fff',
-                padding: '8px 16px',
-                borderRadius: '10px',
-                cursor: 'pointer',
-                fontSize: '12px',
-                fontWeight: 700,
-                fontFamily: 'Montserrat',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-              }}
-            >
-              <i className="fa-solid fa-arrow-left" /> {t('mods_back') || 'Назад'}
-            </motion.button>
-          )}
-          <h1 style={{
-            fontSize: '24px', fontWeight: 900, color: '#fff',
-            letterSpacing: '2px', textTransform: 'uppercase', margin: 0,
-            textShadow: '0 4px 14px rgba(0,0,0,0.6)',
-          }}>
-            {isOwnProfile ? (isPreviewMode ? (lang === 'ru' ? 'Предпросмотр профиля' : 'Profile Preview') : (lang === 'ru' ? 'Личный кабинет' : 'Account Panel')) : (lang === 'ru' ? 'Профиль игрока' : 'Player Profile')}
-          </h1>
-        </div>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, width: '100%' }}>
+      <SectionHeader
+        title={pageTitle}
+        actions={
+          <>
+            {!isOwnProfile && (
+              <DvButton variant="secondary" size="sm" icon="fa-arrow-left" onClick={onBack}>
+                {t('mods_back') || (isRu ? 'Назад' : 'Back')}
+              </DvButton>
+            )}
+            {isOwnProfile && (
+              <DvButton
+                variant={isPreviewMode ? 'danger' : 'secondary'}
+                size="sm"
+                icon={isPreviewMode ? 'fa-pen-to-square' : 'fa-eye'}
+                onClick={() => setIsPreviewMode(!isPreviewMode)}
+              >
+                {isPreviewMode
+                  ? (isRu ? 'К редактору' : 'Back to Editor')
+                  : (isRu ? 'Глазами игроков' : 'View as Player')}
+              </DvButton>
+            )}
+          </>
+        }
+      />
 
-        {/* Eye Preview Toggle Button */}
-        {isOwnProfile && (
-          <motion.button
-            whileHover={{ opacity: 0.9, boxShadow: '0 0 20px rgba(167, 139, 250, 0.3)' }}
-            whileTap={{ opacity: 0.85 }}
-            onClick={() => setIsPreviewMode(!isPreviewMode)}
-            style={{
-              background: isPreviewMode
-                ? 'linear-gradient(135deg, rgba(239,68,68,0.2), rgba(220,38,38,0.25))'
-                : 'linear-gradient(135deg, rgba(167, 139, 250, 0.2), rgba(124, 58, 237, 0.2))',
-              border: isPreviewMode
-                ? '1px solid rgba(239, 68, 68, 0.4)'
-                : '1px solid rgba(167, 139, 250, 0.4)',
-              color: isPreviewMode ? '#f87171' : '#c4b5fd',
-              padding: '9px 18px',
-              borderRadius: '14px',
-              cursor: 'pointer',
-              fontSize: '12px',
-              fontWeight: 800,
-              fontFamily: 'Montserrat',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '9px',
-              boxShadow: '0 4px 15px rgba(0,0,0,0.3)',
-              backdropFilter: 'blur(10px)',
-              transition: 'all 0.2s'
-            }}
-          >
-            <i className={`fa-solid ${isPreviewMode ? 'fa-pen-to-square' : 'fa-eye'}`} />
-            <span>
-              {isPreviewMode
-                ? (lang === 'ru' ? 'Вернуться к редактору' : 'Back to Editor')
-                : (lang === 'ru' ? 'Глазами игроков' : 'View as Player')}
-            </span>
-          </motion.button>
-        )}
-      </div>
-
-      {/* --- BODY AREA --- */}
-      <div style={{ flexGrow: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-
-        {(isOwnProfile && !isPreviewMode) ? (
-          /* === OWN PROFILE: FULL WIDTH LAYOUT === */
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', flexGrow: 1, overflow: 'hidden' }}>
-
-            {/* Compact Identity Banner */}
-              <div style={{
-                ...glassCard, ...currentBgStyle, position: 'relative',
-                padding: '16px 20px', display: 'flex', alignItems: 'center', gap: '16px',
-                overflow: 'hidden', border: 'none', boxShadow: '0 8px 20px rgba(0,0,0,0.4)',
-                flexShrink: 0, minHeight: '84px'
-              }}>
-                <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(90deg, rgba(0,0,0,0.75) 0%, rgba(0,0,0,0.25) 60%, rgba(0,0,0,0.65) 100%)', zIndex: 1 }} />
-
-                {/* Avatar */}
-                <div style={{ zIndex: 2, flexShrink: 0 }}>
-                  {avatarType === 'custom' && avatarUrl ? (
-                    <img src={finalAvatarUrl} alt="Avatar" style={{
-                      width: '56px', height: '56px', borderRadius: '14px', objectFit: 'cover',
-                      border: `2px solid ${avatarBorderColor || profile.avatar_border_color || 'rgba(167,139,250,0.6)'}`
-                    }} />
-                  ) : (
-                    <div style={{ border: `2px solid ${avatarBorderColor || profile.avatar_border_color || 'rgba(16,185,129,0.6)'}`, borderRadius: '14px', padding: '2px', background: 'rgba(0,0,0,0.4)' }}>
-                      <MinecraftAvatar skinDataUrl={skinUrl} size={50} />
-                    </div>
-                  )}
+      {isOwnProfile && !isPreviewMode ? (
+        profile.isOffline ? (
+          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <GlassPanel variant="glass" padding="32px" style={{ maxWidth: '420px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '14px' }}>
+              <div style={{ width: '52px', height: '52px', borderRadius: 'var(--dv-radius-lg)', background: 'rgba(245,166,35,0.14)', border: '1px solid rgba(245,166,35,0.32)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <i className="fa-solid fa-wifi" style={{ color: 'var(--dv-warning)', fontSize: '20px' }} />
+              </div>
+              <div>
+                <div className="dl-display" style={{ fontSize: '18px', color: 'var(--dv-text-primary)', marginBottom: '6px' }}>
+                  {isRu ? 'Офлайн-режим' : 'Offline Mode'}
                 </div>
-
-                {/* Name + Badge + Status */}
-                <div style={{ zIndex: 2, flexGrow: 1, display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    {profile.badge && <span style={getBadgeStyle(profile.badge)}>{getBadgeText(profile.badge)}</span>}
-                    <span style={{ fontSize: '18px', fontWeight: 900, color: '#fff', textShadow: '0 2px 8px rgba(0,0,0,0.8)' }}>
-                      {profile.username || profile.name}
-                    </span>
-                    <span style={{
-                      fontSize: '9px', fontWeight: 800, padding: '2px 7px', borderRadius: '20px', textTransform: 'uppercase',
-                      color: profile.is_admin ? '#10b981' : '#a78bfa',
-                      background: profile.is_admin ? 'rgba(16,185,129,0.2)' : 'rgba(167,139,250,0.2)',
-                      border: profile.is_admin ? '1px solid rgba(16,185,129,0.4)' : '1px solid rgba(167,139,250,0.4)'
-                    }}>
-                      {profile.is_admin ? (lang === 'ru' ? 'Администратор' : 'Administrator') : (lang === 'ru' ? 'Игрок' : 'Player')}
-                    </span>
-                  </div>
-                  {(statusText || statusEmoji) ? (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#e4e4e7', fontSize: '12px', fontWeight: 600 }}>
-                      <span>{statusEmoji}</span><span>{statusText}</span>
-                    </div>
-                  ) : (
-                    <span style={{ color: '#6b7280', fontSize: '11px', fontStyle: 'italic' }}>
-                      {lang === 'ru' ? 'Статус не установлен' : 'No status set'}
-                    </span>
-                  )}
-                </div>
-
-                {/* Right: UUID */}
-                <div style={{ zIndex: 2, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '8px', marginLeft: 'auto', flexShrink: 0 }}>
-                  <div onClick={handleCopyUuid} style={{ fontSize: '9px', color: '#a1a1aa', fontFamily: 'monospace', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px', background: 'rgba(0,0,0,0.4)', padding: '3px 8px', borderRadius: '7px' }}>
-                    <i className={`fa-solid ${copiedUuid ? 'fa-check' : 'fa-copy'}`} style={{ color: copiedUuid ? '#34d399' : undefined }} />
-                    {copiedUuid ? (lang === 'ru' ? 'Скопировано!' : 'Copied!') : (profile.uuid || '').replace(/-/g, '').substring(0, 16) + '...'}
-                  </div>
+                <div style={{ color: 'var(--dv-text-secondary)', fontSize: '12.5px', lineHeight: 1.5 }}>
+                  {isRu
+                    ? 'Кастомизация профиля недоступна. Войдите с учётной записью сервера.'
+                    : 'Profile customization unavailable. Please login with a server account.'}
                 </div>
               </div>
-
-              {/* Upload status notification */}
-              <AnimatePresence>
-                {uploadStatus && (
-                  <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: '8px', padding: '9px 14px',
-                      borderRadius: '10px', fontSize: '12px', fontWeight: 700, flexShrink: 0,
-                      background: uploadStatus.type === 'error' ? 'rgba(239,68,68,0.08)' : 'rgba(16,185,129,0.08)',
-                      border: uploadStatus.type === 'error' ? '1px solid rgba(239,68,68,0.2)' : '1px solid rgba(16,185,129,0.2)',
-                      color: uploadStatus.type === 'error' ? '#f87171' : '#34d399'
-                    }}>
-                    <i className={`fa-solid ${uploadStatus.type === 'error' ? 'fa-circle-xmark' : 'fa-circle-check'}`} />
-                    <span>{uploadStatus.text}</span>
-                    <button onClick={() => setUploadStatus(null)} style={{ marginLeft: 'auto', background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer' }}>
-                      <i className="fa-solid fa-xmark" />
-                    </button>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
-              {/* Tabs Area */}
-              {profile.isOffline ? (
-                <div style={{ ...glassCard, padding: '24px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', gap: '14px', flexGrow: 1 }}>
-                  <div style={{ width: '52px', height: '52px', borderRadius: '50%', background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.25)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <i className="fa-solid fa-wifi" style={{ color: '#f59e0b', fontSize: '20px' }} />
-                  </div>
-                  <div>
-                    <div style={{ fontWeight: 900, fontSize: '14px', color: '#fff', marginBottom: '6px' }}>
-                      {lang === 'ru' ? 'Офлайн-режим' : 'Offline Mode'}
-                    </div>
-                    <div style={{ color: '#a1a1aa', fontSize: '12px', fontWeight: 500, maxWidth: '280px' }}>
-                      {lang === 'ru' ? 'Кастомизация профиля недоступна. Войдите с учётной записью сервера.' : 'Profile customization unavailable. Please login with a server account.'}
-                    </div>
-                  </div>
-                  <motion.button whileTap={{ opacity: 0.85 }} onClick={onLogout} style={{
-                    background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)', color: '#f87171',
-                    padding: '10px 20px', borderRadius: '12px', cursor: 'pointer', fontFamily: 'Montserrat',
-                    fontWeight: 800, fontSize: '12px', display: 'flex', alignItems: 'center', gap: '8px'
-                  }}>
-                    <i className="fa-solid fa-right-from-bracket" />
-                    {lang === 'ru' ? 'Выйти в меню авторизации' : 'Return to Login Screen'}
-                  </motion.button>
-                </div>
-              ) : (
-                <div style={{ flexGrow: 1, display: 'flex', flexDirection: 'column', gap: '10px', overflow: 'hidden' }}>
-
-                  {/* Tab Navigation */}
-                  <div style={{ display: 'flex', background: 'rgba(0,0,0,0.2)', padding: '4px', borderRadius: '14px', border: '1px solid rgba(255,255,255,0.05)', flexShrink: 0 }}>
-                    <button onClick={() => setActiveTab('style')} style={{
-                      flex: 1, padding: '9px', borderRadius: '10px', border: 'none', cursor: 'pointer',
-                      background: activeTab === 'style' ? 'rgba(167,139,250,0.15)' : 'transparent',
-                      color: activeTab === 'style' ? '#c4b5fd' : '#71717a',
-                      fontFamily: 'Montserrat', fontWeight: 800, fontSize: '11px', textTransform: 'uppercase', transition: 'all 0.2s'
-                    }}>
-                      <i className="fa-solid fa-palette" style={{ marginRight: '6px' }} />
-                      {lang === 'ru' ? 'Стиль и статус' : 'Style & Status'}
-                    </button>
-                    <button onClick={() => setActiveTab('skin')} style={{
-                      flex: 1, padding: '9px', borderRadius: '10px', border: 'none', cursor: 'pointer',
-                      background: activeTab === 'skin' ? 'rgba(167,139,250,0.15)' : 'transparent',
-                      color: activeTab === 'skin' ? '#c4b5fd' : '#71717a',
-                      fontFamily: 'Montserrat', fontWeight: 800, fontSize: '11px', textTransform: 'uppercase', transition: 'all 0.2s'
-                    }}>
-                      <i className="fa-solid fa-shirt" style={{ marginRight: '6px' }} />
-                      {lang === 'ru' ? 'Скин и плащ' : 'Skin & Cape'}
-                    </button>
-                    <button onClick={() => setActiveTab('security')} style={{
-                      flex: 1, padding: '9px', borderRadius: '10px', border: 'none', cursor: 'pointer',
-                      background: activeTab === 'security' ? 'rgba(167,139,250,0.15)' : 'transparent',
-                      color: activeTab === 'security' ? '#c4b5fd' : '#71717a',
-                      fontFamily: 'Montserrat', fontWeight: 800, fontSize: '11px', textTransform: 'uppercase', transition: 'all 0.2s'
-                    }}>
-                      <i className="fa-solid fa-shield-halved" style={{ marginRight: '6px' }} />
-                      {lang === 'ru' ? 'Безопасность' : 'Security'}
-                    </button>
-                  </div>
-
-                  {/* Tab Content */}
-                  <div style={{ ...glassCard, padding: '18px', flexGrow: 1, overflowY: 'auto' }}>
-
-                    {/* 2FA SETUP INLINE SUB-VIEW */}
-                    {activeTab === '2fa_setup' && setupData && (
-                      <TwoFactorSetupView
-                        setupData={setupData}
-                        onBack={() => setActiveTab('security')}
-                        onComplete={() => {
-                          setTwoFactorEnabled(true);
-                          setActiveTab('security');
-                          setUploadStatus({ type: 'success', text: lang === 'ru' ? 'Двухфакторная аутентификация успешно включена!' : '2FA Protection enabled!' });
-                        }}
-                        lang={lang}
-                      />
-                    )}
-
-                    {/* 2FA DISABLE INLINE SUB-VIEW */}
-                    {activeTab === '2fa_disable' && (
-                      <TwoFactorDisableView
-                        onBack={() => setActiveTab('security')}
-                        onComplete={() => {
-                          setTwoFactorEnabled(false);
-                          setActiveTab('security');
-                          setUploadStatus({ type: 'success', text: lang === 'ru' ? 'Двухфакторная аутентификация отключена' : '2FA Protection disabled' });
-                        }}
-                        lang={lang}
-                      />
-                    )}
-
-                    {/* SKIN & CAPE STUDIO TAB */}
-                    {activeTab === 'skin' && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-                        {/* Studio Header */}
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid rgba(255,255,255,0.06)', paddingBottom: '12px' }}>
-                          <div>
-                            <h3 style={{ color: '#fff', fontSize: '13px', fontWeight: 900, margin: '0 0 3px 0', textTransform: 'uppercase', letterSpacing: '0.8px', fontFamily: 'Montserrat' }}>
-                              {lang === 'ru' ? 'Персонализация 3D скина и плаща' : '3D Skin & Cape Customization'}
-                            </h3>
-                            <p style={{ color: '#a1a1aa', fontSize: '11px', margin: 0, fontWeight: 500 }}>
-                              {lang === 'ru' ? 'Управление 3D моделью персонажа, загрузка скинов (PNG) и плащей' : 'Manage your in-game 3D character model, skin PNG files and capes'}
-                            </p>
-                          </div>
-                          <div style={{ display: 'flex', gap: '8px' }}>
-                            <span style={{
-                              fontSize: '10px', fontWeight: 800, padding: '4px 10px', borderRadius: '8px',
-                              background: 'rgba(167, 139, 250, 0.12)', border: '1px solid rgba(167, 139, 250, 0.25)', color: '#c4b5fd',
-                              textTransform: 'uppercase'
-                            }}>
-                              {skinVariant === 'classic' ? 'Steve (4px)' : 'Alex (3px)'}
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Studio Layout: 3D Canvas + Controls */}
-                        <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr', gap: '16px', alignItems: 'start' }}>
-
-                          {/* 3D Canvas Box */}
-                          <div style={{
-                            background: 'rgba(0, 0, 0, 0.25)',
-                            border: '1px solid rgba(255, 255, 255, 0.08)',
-                            borderRadius: '16px',
-                            padding: '14px',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            alignItems: 'center',
-                            gap: '12px'
-                          }}>
-                            <div style={{
-                              width: '100%',
-                              height: '250px',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              background: 'radial-gradient(circle, rgba(167, 139, 250, 0.09) 0%, transparent 75%)',
-                              borderRadius: '12px',
-                              overflow: 'hidden'
-                            }}>
-                              <SkinViewer
-                                skinDataUrl={skinUrl}
-                                capeDataUrl={capeUrl}
-                                skinVariant={skinVariant}
-                                width={180}
-                                height={250}
-                                autoRotate={studioAutoRotate}
-                                isWalking={studioIsWalking}
-                              />
-                            </div>
-
-                            {/* Studio Controls */}
-                            <div style={{ display: 'flex', gap: '8px', width: '100%' }}>
-                              <motion.button
-                                whileTap={{ opacity: 0.85 }}
-                                onClick={() => setStudioAutoRotate(!studioAutoRotate)}
-                                style={{
-                                  flex: 1,
-                                  padding: '8px 6px',
-                                  borderRadius: '9px',
-                                  border: studioAutoRotate ? '1px solid rgba(167,139,250,0.4)' : '1px solid rgba(255,255,255,0.08)',
-                                  background: studioAutoRotate ? 'rgba(167,139,250,0.15)' : 'rgba(255,255,255,0.03)',
-                                  color: studioAutoRotate ? '#c4b5fd' : '#71717a',
-                                  fontSize: '10px',
-                                  fontWeight: 800,
-                                  cursor: 'pointer',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  gap: '5px',
-                                  fontFamily: 'Montserrat'
-                                }}
-                              >
-                                <i className={`fa-solid ${studioAutoRotate ? 'fa-pause' : 'fa-play'}`} style={{ fontSize: '10px' }} />
-                                {studioAutoRotate ? (lang === 'ru' ? 'Вращение' : 'Rotate') : (lang === 'ru' ? 'Пауза' : 'Pause')}
-                              </motion.button>
-
-                              <motion.button
-                                whileTap={{ opacity: 0.85 }}
-                                onClick={() => setStudioIsWalking(!studioIsWalking)}
-                                style={{
-                                  flex: 1,
-                                  padding: '8px 6px',
-                                  borderRadius: '9px',
-                                  border: studioIsWalking ? '1px solid rgba(16,185,129,0.4)' : '1px solid rgba(255,255,255,0.08)',
-                                  background: studioIsWalking ? 'rgba(16,185,129,0.15)' : 'rgba(255,255,255,0.03)',
-                                  color: studioIsWalking ? '#34d399' : '#71717a',
-                                  fontSize: '10px',
-                                  fontWeight: 800,
-                                  cursor: 'pointer',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  gap: '5px',
-                                  fontFamily: 'Montserrat'
-                                }}
-                              >
-                                <i className="fa-solid fa-person-walking" style={{ fontSize: '10px' }} />
-                                {studioIsWalking ? (lang === 'ru' ? 'Анимация' : 'Walking') : (lang === 'ru' ? 'Поза' : 'Pose')}
-                              </motion.button>
-                            </div>
-                          </div>
-
-                          {/* Control Cards */}
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-
-                            {/* Model Type Selector */}
-                            <div>
-                              <label style={{ display: 'block', color: '#a1a1aa', fontSize: '10px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '8px' }}>
-                                {lang === 'ru' ? 'Модель рук (Steve / Alex)' : 'Model Arm Variant'}
-                              </label>
-                              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                                <motion.div
-                                  whileHover={{ opacity: 0.9 }}
-                                  whileTap={{ opacity: 0.85 }}
-                                  onClick={() => skinVariant !== 'classic' && handleToggleSkinVariant()}
-                                  style={{
-                                    padding: '12px 14px',
-                                    borderRadius: '12px',
-                                    border: skinVariant === 'classic' ? '1px solid rgba(167, 139, 250, 0.5)' : '1px solid rgba(255,255,255,0.08)',
-                                    background: skinVariant === 'classic' ? 'rgba(167, 139, 250, 0.14)' : 'rgba(255,255,255,0.03)',
-                                    cursor: 'pointer',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '12px',
-                                    transition: 'all 0.2s'
-                                  }}
-                                >
-                                  <div style={{
-                                    width: '34px', height: '34px', borderRadius: '9px',
-                                    background: skinVariant === 'classic' ? 'linear-gradient(135deg, #a78bfa, #7c3aed)' : 'rgba(255,255,255,0.06)',
-                                    color: skinVariant === 'classic' ? '#fff' : '#71717a',
-                                    display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900
-                                  }}>
-                                    <i className="fa-solid fa-user-large" style={{ fontSize: '14px' }} />
-                                  </div>
-                                  <div>
-                                    <div style={{ fontSize: '12px', fontWeight: 800, color: skinVariant === 'classic' ? '#fff' : '#a1a1aa', fontFamily: 'Montserrat' }}>
-                                      Classic (Steve)
-                                    </div>
-                                    <div style={{ fontSize: '10px', color: '#71717a', marginTop: '1px' }}>4px стандартные руки</div>
-                                  </div>
-                                </motion.div>
-
-                                <motion.div
-                                  whileHover={{ opacity: 0.9 }}
-                                  whileTap={{ opacity: 0.85 }}
-                                  onClick={() => skinVariant !== 'slim' && handleToggleSkinVariant()}
-                                  style={{
-                                    padding: '12px 14px',
-                                    borderRadius: '12px',
-                                    border: skinVariant === 'slim' ? '1px solid rgba(167, 139, 250, 0.5)' : '1px solid rgba(255,255,255,0.08)',
-                                    background: skinVariant === 'slim' ? 'rgba(167, 139, 250, 0.14)' : 'rgba(255,255,255,0.03)',
-                                    cursor: 'pointer',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '12px',
-                                    transition: 'all 0.2s'
-                                  }}
-                                >
-                                  <div style={{
-                                    width: '34px', height: '34px', borderRadius: '9px',
-                                    background: skinVariant === 'slim' ? 'linear-gradient(135deg, #a78bfa, #7c3aed)' : 'rgba(255,255,255,0.06)',
-                                    color: skinVariant === 'slim' ? '#fff' : '#71717a',
-                                    display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900
-                                  }}>
-                                    <i className="fa-solid fa-user-ninja" style={{ fontSize: '14px' }} />
-                                  </div>
-                                  <div>
-                                    <div style={{ fontSize: '12px', fontWeight: 800, color: skinVariant === 'slim' ? '#fff' : '#a1a1aa', fontFamily: 'Montserrat' }}>
-                                      Slim (Alex)
-                                    </div>
-                                    <div style={{ fontSize: '10px', color: '#71717a', marginTop: '1px' }}>3px тонкие руки</div>
-                                  </div>
-                                </motion.div>
-                              </div>
-                            </div>
-
-                            {/* Skin Upload Card */}
-                            <div style={{
-                              padding: '14px 16px',
-                              borderRadius: '14px',
-                              background: 'rgba(255,255,255,0.03)',
-                              border: '1px solid rgba(255,255,255,0.08)',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              gap: '14px'
-                            }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                <div style={{
-                                  width: '42px', height: '42px', borderRadius: '12px',
-                                  background: 'rgba(167, 139, 250, 0.15)', border: '1px solid rgba(167, 139, 250, 0.3)',
-                                  display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#c4b5fd'
-                                }}>
-                                  <i className="fa-solid fa-file-arrow-up" style={{ fontSize: '18px' }} />
-                                </div>
-                                <div>
-                                  <div style={{ fontSize: '12px', fontWeight: 800, color: '#fff', fontFamily: 'Montserrat' }}>
-                                    {lang === 'ru' ? 'Загрузка скина (PNG)' : 'Upload Skin (PNG)'}
-                                  </div>
-                                  <div style={{ fontSize: '10px', color: '#a1a1aa', marginTop: '2px' }}>
-                                    Форматы 64x64 или 64x32 пикселя
-                                  </div>
-                                </div>
-                              </div>
-
-                              <motion.button
-                                whileHover={{ opacity: 0.9, boxShadow: '0 0 16px rgba(167,139,250,0.35)' }}
-                                whileTap={{ opacity: 0.85 }}
-                                onClick={handleUploadSkin}
-                                style={{
-                                  background: 'linear-gradient(135deg, #8b5cf6, #6d28d9)',
-                                  border: 'none',
-                                  color: '#fff',
-                                  padding: '10px 16px',
-                                  borderRadius: '10px',
-                                  fontSize: '11px',
-                                  fontWeight: 800,
-                                  cursor: 'pointer',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '8px',
-                                  fontFamily: 'Montserrat',
-                                  whiteSpace: 'nowrap'
-                                }}
-                              >
-                                <i className="fa-solid fa-upload" />
-                                {lang === 'ru' ? 'Обновить скин' : 'Upload Skin'}
-                              </motion.button>
-                            </div>
-
-                            {/* Cape Upload Card */}
-                            <div style={{
-                              padding: '14px 16px',
-                              borderRadius: '14px',
-                              background: 'rgba(255,255,255,0.03)',
-                              border: '1px solid rgba(255,255,255,0.08)',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              gap: '14px'
-                            }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                <div style={{
-                                  width: '42px', height: '42px', borderRadius: '12px',
-                                  background: 'rgba(16, 185, 129, 0.15)', border: '1px solid rgba(16, 185, 129, 0.3)',
-                                  display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#34d399'
-                                }}>
-                                  <i className="fa-solid fa-vest-patches" style={{ fontSize: '18px' }} />
-                                </div>
-                                <div>
-                                  <div style={{ fontSize: '12px', fontWeight: 800, color: '#fff', fontFamily: 'Montserrat' }}>
-                                    {lang === 'ru' ? 'Загрузка плаща (PNG)' : 'Upload Cape (PNG)'}
-                                  </div>
-                                  <div style={{ fontSize: '10px', color: '#a1a1aa', marginTop: '2px' }}>
-                                    Закрепляется за спиной 3D модели
-                                  </div>
-                                </div>
-                              </div>
-
-                              <motion.button
-                                whileHover={{ opacity: 0.9, boxShadow: '0 0 16px rgba(16,185,129,0.35)' }}
-                                whileTap={{ opacity: 0.85 }}
-                                onClick={handleUploadCape}
-                                style={{
-                                  background: 'linear-gradient(135deg, #10b981, #059669)',
-                                  border: 'none',
-                                  color: '#fff',
-                                  padding: '10px 16px',
-                                  borderRadius: '10px',
-                                  fontSize: '11px',
-                                  fontWeight: 800,
-                                  cursor: 'pointer',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '8px',
-                                  fontFamily: 'Montserrat',
-                                  whiteSpace: 'nowrap'
-                                }}
-                              >
-                                <i className="fa-solid fa-circle-chevron-up" />
-                                {lang === 'ru' ? 'Загрузить плащ' : 'Upload Cape'}
-                              </motion.button>
-                            </div>
-
-                            <InfoBox color="#a78bfa" icon="fa-solid fa-wand-magic-sparkles">
-                              {lang === 'ru' ? 'Обновленные скины и плащи сохраняются на сервере и автоматически подключаются при запуске любых сборщиков Minecraft.' : 'Uploaded skins and capes instantly sync with auth server and apply to your launcher gameplay.'}
-                            </InfoBox>
-
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* STYLE TAB */}
-                    {activeTab === 'style' && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-
-                        {/* Background */}
-                        <div>
-                          <h3 style={{ color: '#fff', fontSize: '12px', fontWeight: 800, margin: '0 0 10px 0', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                            {lang === 'ru' ? 'Фон профиля (Пресеты)' : 'Profile Background Presets'}
-                          </h3>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
-                            {Object.keys(PRESET_GRADIENTS).map((key) => (
-                              <motion.button key={key} whileTap={{ opacity: 0.85 }} onClick={() => handleSelectPreset(key)} style={{
-                                width: '36px', height: '36px', borderRadius: '50%',
-                                border: profileBgType === 'preset' && profileBgValue === key ? '3px solid #fff' : '2px solid rgba(255,255,255,0.1)',
-                                background: PRESET_GRADIENTS[key], cursor: 'pointer'
-                              }} title={key} />
-                            ))}
-                          </div>
-                          <motion.button whileTap={{ opacity: 0.85 }} onClick={handleUploadBackground} style={{
-                            background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)',
-                            color: '#fff', padding: '9px 14px', borderRadius: '10px', cursor: 'pointer',
-                            fontSize: '11px', fontWeight: 800, fontFamily: 'Montserrat', display: 'flex', alignItems: 'center', gap: '8px'
-                          }}>
-                            <i className="fa-solid fa-image" />
-                            {lang === 'ru' ? 'Загрузить изображение / GIF' : 'Upload Image / GIF'}
-                          </motion.button>
-                        </div>
-
-                        <hr style={{ border: 'none', borderTop: '1px solid rgba(255,255,255,0.06)', margin: 0 }} />
-
-                        {/* Avatar */}
-                        <div>
-                          <h3 style={{ color: '#fff', fontSize: '12px', fontWeight: 800, margin: '0 0 10px 0', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                            {lang === 'ru' ? 'Аватар профиля и цвет рамки' : 'Profile Avatar & Border Color'}
-                          </h3>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                            <div style={{ display: 'flex', gap: '10px' }}>
-                              <button onClick={() => handleSwitchAvatarType('minecraft')} style={{
-                                background: avatarType === 'minecraft' ? 'rgba(16,185,129,0.15)' : 'rgba(255,255,255,0.02)',
-                                border: `1px solid ${avatarType === 'minecraft' ? 'rgba(16,185,129,0.4)' : 'rgba(255,255,255,0.08)'}`,
-                                color: avatarType === 'minecraft' ? '#34d399' : '#a1a1aa',
-                                padding: '8px 14px', borderRadius: '10px', fontSize: '11px', fontWeight: 800, cursor: 'pointer', fontFamily: 'Montserrat', transition: 'all 0.2s'
-                              }}>Minecraft голова</button>
-                              <button onClick={() => handleSwitchAvatarType('custom')} style={{
-                                background: avatarType === 'custom' ? 'rgba(16,185,129,0.15)' : 'rgba(255,255,255,0.02)',
-                                border: `1px solid ${avatarType === 'custom' ? 'rgba(16,185,129,0.4)' : 'rgba(255,255,255,0.08)'}`,
-                                color: avatarType === 'custom' ? '#34d399' : '#a1a1aa',
-                                padding: '8px 14px', borderRadius: '10px', fontSize: '11px', fontWeight: 800, cursor: 'pointer', fontFamily: 'Montserrat', transition: 'all 0.2s'
-                              }}>Кастомная аватарка</button>
-                            </div>
-                            {avatarType === 'custom' && (
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                <motion.button whileTap={{ opacity: 0.85 }} onClick={handleUploadAvatar} style={{
-                                  background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)',
-                                  color: '#fff', padding: '9px 14px', borderRadius: '10px', cursor: 'pointer',
-                                  fontSize: '11px', fontWeight: 800, fontFamily: 'Montserrat', display: 'flex', alignItems: 'center', gap: '8px'
-                                }}>
-                                  <i className="fa-solid fa-user-tie" />
-                                  {lang === 'ru' ? 'Загрузить аватарку' : 'Upload Avatar'}
-                                </motion.button>
-                                <span style={{ fontSize: '10px', color: '#71717a' }}>PNG, JPG, GIF (макс. 2МБ)</span>
-                              </div>
-                            )}
-
-                            {/* Color of Profile Avatar Border */}
-                            <div style={{ marginTop: '4px' }}>
-                              <label style={{ display: 'block', color: '#a1a1aa', fontSize: '10px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.8px', marginBottom: '8px' }}>
-                                {lang === 'ru' ? 'Цвет рамки аватара' : 'Avatar Border Color'}
-                              </label>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                {['#a78bfa', '#10b981', '#3b82f6', '#f59e0b', '#ec4899', '#ef4444', '#06b6d4', '#eab308'].map(color => (
-                                  <motion.button
-                                    key={color}
-                                    whileTap={{ opacity: 0.85 }}
-                                    onClick={() => handleSelectBorderColor(color)}
-                                    style={{
-                                      width: '28px', height: '28px', borderRadius: '50%',
-                                      background: color,
-                                      border: avatarBorderColor === color ? '3px solid #fff' : '2px solid rgba(255,255,255,0.15)',
-                                      boxShadow: avatarBorderColor === color ? `0 0 10px ${color}` : 'none',
-                                      cursor: 'pointer'
-                                    }}
-                                  />
-                                ))}
-                                <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: '6px', marginLeft: '6px' }}>
-                                  <input
-                                    type="color"
-                                    value={avatarBorderColor}
-                                    onChange={(e) => handleSelectBorderColor(e.target.value)}
-                                    style={{ width: '30px', height: '30px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'transparent' }}
-                                  />
-                                  <span style={{ fontSize: '11px', color: '#a1a1aa', fontFamily: 'monospace', fontWeight: 700 }}>{avatarBorderColor}</span>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-
-                        <hr style={{ border: 'none', borderTop: '1px solid rgba(255,255,255,0.06)', margin: 0 }} />
-
-                        {/* Status & Bio */}
-                        <div style={{ position: 'relative' }}>
-                          <h3 style={{ color: '#fff', fontSize: '12px', fontWeight: 800, margin: '0 0 10px 0', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                            {lang === 'ru' ? 'Статус и информация' : 'Status & Bio Information'}
-                          </h3>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                            <div style={{ display: 'flex', gap: '10px', alignItems: 'center', position: 'relative', zIndex: 10 }}>
-                              <EmojiPicker value={statusEmoji} onChange={(emoji) => setStatusEmoji(emoji)} />
-                              <input type="text" placeholder={lang === 'ru' ? 'Чем вы сейчас занимаетесь?' : 'What are you doing now?'}
-                                value={statusText} onChange={(e) => setStatusText(e.target.value)} style={inputStyle} maxLength={50} />
-                            </div>
-                            <div style={{ zIndex: 1 }}>
-                              <textarea placeholder={lang === 'ru' ? 'Расскажите о себе...' : 'Write bio description...'}
-                                value={bioText} onChange={(e) => setBioText(e.target.value)}
-                                style={{ ...inputStyle, minHeight: '60px', resize: 'vertical', fontFamily: 'Montserrat' }} maxLength={150} />
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                              <motion.button whileTap={{ opacity: 0.85 }} onClick={handleSaveStatus} style={{
-                                background: 'linear-gradient(135deg, #a78bfa, #7c3aed)', border: 'none', color: '#fff',
-                                padding: '8px 20px', borderRadius: '10px', cursor: 'pointer', fontSize: '11px', fontWeight: 800, fontFamily: 'Montserrat'
-                              }}>
-                                {lang === 'ru' ? 'Сохранить стиль и статус' : 'Save Style & Status'}
-                              </motion.button>
-                            </div>
-                          </div>
-                        </div>
-
-
-                      </div>
-                    )}
-
-                    {/* SECURITY TAB */}
-                    {activeTab === 'security' && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-
-                        {/* 2FA */}
-                        <div>
-                          <h3 style={{ color: '#fff', fontSize: '12px', fontWeight: 800, margin: '0 0 10px 0', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                            {lang === 'ru' ? 'Двухфакторная аутентификация (2FA)' : 'Two-Factor Authentication (2FA)'}
-                          </h3>
-                          <div style={{ padding: '14px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '12px', display: 'flex', flexDirection: 'column', gap: '12px', boxShadow: 'none' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                <i className="fa-solid fa-shield-halved" style={{ color: '#c084fc', fontSize: '16px' }} />
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                                  <span style={{ fontSize: '12px', fontWeight: 800, color: '#fff', fontFamily: 'Montserrat' }}>
-                                    {lang === 'ru' ? 'Защита кодами TOTP' : 'TOTP Code Protection'}
-                                  </span>
-                                  <span style={{ fontSize: '11px', color: '#a1a1aa' }}>Google Authenticator, Authy, Yandex Key</span>
-                                </div>
-                              </div>
-                              {twoFactorEnabled ? (
-                                <span style={{ background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.3)', color: '#34d399', padding: '4px 10px', borderRadius: '10px', fontSize: '11px', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                                  <i className="fa-solid fa-check" style={{ fontSize: '10px' }} />
-                                  {lang === 'ru' ? 'Подключено' : 'Enabled'}
-                                </span>
-                              ) : (
-                                <span style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', color: '#a1a1aa', padding: '4px 10px', borderRadius: '10px', fontSize: '11px', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                                  <i className="fa-solid fa-lock" style={{ fontSize: '10px' }} />
-                                  {lang === 'ru' ? 'Отключено' : 'Disabled'}
-                                </span>
-                              )}
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '2px' }}>
-                              {twoFactorEnabled ? (
-                                <motion.button whileTap={{ opacity: 0.85 }} onClick={() => setActiveTab('2fa_disable')} style={{
-                                  background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.3)', color: '#f87171',
-                                  padding: '7px 14px', borderRadius: '9px', fontWeight: 800, fontSize: '11px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px'
-                                }}>
-                                  <i className="fa-solid fa-unlock" />{lang === 'ru' ? 'Отключить 2FA' : 'Disable 2FA'}
-                                </motion.button>
-                              ) : (
-                                <motion.button whileTap={{ opacity: 0.85 }} onClick={handleStart2FA} style={{
-                                  background: 'rgba(192,132,252,0.15)', border: '1px solid rgba(192,132,252,0.35)', color: '#c084fc',
-                                  padding: '7px 14px', borderRadius: '9px', fontWeight: 800, fontSize: '11px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px'
-                                }}>
-                                  <i className="fa-solid fa-shield-halved" />{lang === 'ru' ? 'Настроить 2FA' : 'Setup 2FA'}
-                                </motion.button>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <hr style={{ border: 'none', borderTop: '1px solid rgba(255,255,255,0.06)', margin: 0 }} />
-
-                        {/* Google Verification */}
-                        <div>
-                          <h3 style={{ color: '#fff', fontSize: '12px', fontWeight: 800, margin: '0 0 10px 0', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                            {lang === 'ru' ? 'Google верификация' : 'Google Account Verification'}
-                          </h3>
-                          {profile.google_email ? (
-                            <div style={{ padding: '12px 14px', background: 'rgba(16,185,129,0.06)', border: '1px solid rgba(16,185,129,0.25)', borderRadius: '12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                <div style={{ width: '30px', height: '30px', borderRadius: '50%', background: 'rgba(16,185,129,0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#10b981' }}>
-                                  <i className="fa-brands fa-google" />
-                                </div>
-                                <div>
-                                  <div style={{ fontSize: '10px', color: '#a1a1aa', fontWeight: 800, textTransform: 'uppercase' }}>Аккаунт верифицирован</div>
-                                  <div style={{ fontSize: '12px', color: '#fff', fontWeight: 600, marginTop: '1px' }}>{profile.google_email}</div>
-                                </div>
-                              </div>
-                              <motion.button whileTap={{ opacity: 0.85 }} onClick={handleUnlinkGoogle} disabled={googleLoading} style={{
-                                background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', color: '#f87171',
-                                padding: '6px 12px', borderRadius: '8px', cursor: googleLoading ? 'wait' : 'pointer', fontFamily: 'Montserrat', fontSize: '10px', fontWeight: 800
-                              }}>Отвязать</motion.button>
-                            </div>
-                          ) : (
-                            <div style={{ padding: '12px 14px', background: 'rgba(245,158,11,0.06)', border: '1px solid rgba(245,158,11,0.2)', borderRadius: '12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                <div style={{ width: '30px', height: '30px', borderRadius: '50%', background: 'rgba(245,158,11,0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#f59e0b' }}>
-                                  <i className="fa-solid fa-circle-exclamation" />
-                                </div>
-                                <div>
-                                  <div style={{ fontSize: '10px', color: '#a1a1aa', fontWeight: 800, textTransform: 'uppercase' }}>Верификация отсутствует</div>
-                                  <div style={{ fontSize: '12px', color: '#fff', fontWeight: 600, marginTop: '1px' }}>Привяжите Google для защиты аккаунта</div>
-                                </div>
-                              </div>
-                              <motion.button whileTap={{ opacity: 0.85 }} onClick={handleLinkGoogle} disabled={googleLoading} style={{
-                                background: 'linear-gradient(135deg, #10b981, #059669)', border: 'none', color: '#fff',
-                                padding: '7px 12px', borderRadius: '8px', cursor: googleLoading ? 'wait' : 'pointer',
-                                fontFamily: 'Montserrat', fontSize: '11px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '6px'
-                              }}>
-                                <i className="fa-brands fa-google" />Привязать
-                              </motion.button>
-                            </div>
-                          )}
-                        </div>
-
-                        <hr style={{ border: 'none', borderTop: '1px solid rgba(255,255,255,0.06)', margin: 0 }} />
-
-                        {/* Change Password */}
-                        <div>
-                          <h3 style={{ color: '#fff', fontSize: '12px', fontWeight: 800, margin: '0 0 10px 0', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                            {lang === 'ru' ? 'Смена пароля лаунчера' : 'Change Launcher Password'}
-                          </h3>
-                          <form onSubmit={handleSavePassword} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
-                              <input type="password" placeholder={lang === 'ru' ? 'Текущий пароль' : 'Current Password'} value={oldPassword} onChange={(e) => setOldPassword(e.target.value)} style={inputStyle} required />
-                              <input type="password" placeholder={lang === 'ru' ? 'Новый пароль' : 'New Password'} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} style={inputStyle} required />
-                              <input type="password" placeholder={lang === 'ru' ? 'Повторите новый' : 'Confirm New'} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} style={inputStyle} required />
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                              <motion.button whileTap={{ opacity: 0.85 }} type="submit" disabled={passwordLoading} style={{
-                                background: 'linear-gradient(135deg, #f59e0b, #d97706)', border: 'none', color: '#fff',
-                                padding: '8px 20px', borderRadius: '10px', cursor: passwordLoading ? 'wait' : 'pointer',
-                                fontSize: '11px', fontWeight: 800, fontFamily: 'Montserrat'
-                              }}>
-                                {passwordLoading ? (lang === 'ru' ? 'Сохранение...' : 'Saving...') : (lang === 'ru' ? 'Обновить пароль' : 'Update Password')}
-                              </motion.button>
-                            </div>
-                            {passwordStatus && (
-                              <div style={{
-                                padding: '8px 12px', borderRadius: '8px', fontSize: '11px', fontWeight: 600,
-                                background: passwordStatus.type === 'error' ? 'rgba(239,68,68,0.08)' : 'rgba(16,185,129,0.08)',
-                                border: passwordStatus.type === 'error' ? '1px solid rgba(239,68,68,0.15)' : '1px solid rgba(16,185,129,0.15)',
-                                color: passwordStatus.type === 'error' ? '#f87171' : '#34d399'
-                              }}>{passwordStatus.text}</div>
-                            )}
-                          </form>
-                        </div>
-
-                        <hr style={{ border: 'none', borderTop: '1px solid rgba(255,255,255,0.06)', margin: 0 }} />
-
-                        {/* Logout */}
-                        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                          <motion.button whileTap={{ opacity: 0.85 }} onClick={onLogout} style={{
-                            background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)', color: '#f87171',
-                            padding: '10px 18px', borderRadius: '12px', cursor: 'pointer', fontFamily: 'Montserrat',
-                            fontWeight: 800, fontSize: '12px', display: 'flex', alignItems: 'center', gap: '8px'
-                          }}>
-                            <i className="fa-solid fa-right-from-bracket" />
-                            {lang === 'ru' ? 'Выйти из аккаунта' : 'Logout from Account'}
-                          </motion.button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Info Footer */}
-              <div style={{ flexShrink: 0 }}>
-                <InfoBox color="#3b82f6" icon="fa-solid fa-circle-info">
-                  {lang === 'ru' ? 'Кастомизация вашего профиля мгновенно синхронизируется с сервером авторизации и видна другим игрокам в списке.' : 'Profile customization automatically synchronizes with the auth backend and is visible to other players.'}
-                </InfoBox>
-              </div>
-            </div>
+              <DvButton variant="danger" icon="fa-right-from-bracket" onClick={onLogout}>
+                {isRu ? 'Выйти в меню авторизации' : 'Return to Login Screen'}
+              </DvButton>
+            </GlassPanel>
+          </div>
         ) : (
-          /* ================= PUBLIC PLAYER PROFILE SHOWCASE ================= */
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: '1.2fr 1fr',
-            gap: '24px',
-            flexGrow: 1,
-            alignItems: 'stretch',
-            paddingBottom: '20px'
-          }}>
-            {/* LEFT COLUMN: Passport ID Card */}
-            <div style={{
-              ...glassCard,
-              ...currentBgStyle,
-              position: 'relative',
-              borderRadius: '24px',
-              border: 'none',
-              boxShadow: '0 20px 50px rgba(0,0,0,0.5)',
-              overflow: 'hidden',
-              display: 'flex',
-              flexDirection: 'column',
-              padding: '30px'
-            }}>
-              <div style={{
-                position: 'absolute',
-                top: 0, left: 0, right: 0, bottom: 0,
-                background: 'linear-gradient(180deg, rgba(0,0,0,0.4) 0%, rgba(0,0,0,0.85) 100%)',
-                zIndex: 1
-              }} />
+          /* Двухколоночная Split Bento Studio без внешнего GlassPanel (реальный блюр на каждой карточке!) */
+          <div className="dl-profile-studio" style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: '2px' }}>
+            {/* ЛЕВАЯ СТУДИЙНАЯ КОЛОНКА: Живая карточка идентичности + постоянный 3D скин */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', minWidth: 0 }}>
+              {/* Карточка паспорта */}
+              <div
+                style={{
+                  ...currentBgStyle,
+                  position: 'relative',
+                  padding: '18px',
+                  borderRadius: 'var(--dv-radius-lg)',
+                  border: '1px solid var(--dl-border)',
+                  overflow: 'hidden',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '14px',
+                  flexShrink: 0,
+                }}
+              >
+                <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(180deg, rgba(10,10,14,0.45) 0%, rgba(10,10,14,0.88) 100%)', zIndex: 1 }} />
 
-              <div style={{ position: 'relative', zIndex: 2, display: 'flex', flexDirection: 'column', height: '100%' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '20px' }}>
+                <div style={{ position: 'relative', zIndex: 2, display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0 }}>
                   {avatarType === 'custom' && avatarUrl ? (
                     <img
                       src={finalAvatarUrl}
                       alt="Avatar"
                       style={{
-                        width: '80px', height: '80px', borderRadius: '20px',
-                        objectFit: 'cover', border: `3px solid ${avatarBorderColor || profile.avatar_border_color || 'rgba(167, 139, 250, 0.8)'}`,
+                        width: '58px',
+                        height: '58px',
+                        borderRadius: 'var(--dv-radius-md)',
+                        objectFit: 'cover',
+                        border: `2px solid ${resolvedBorder}`,
+                        flexShrink: 0,
                       }}
                     />
                   ) : (
-                    <div style={{ border: `3px solid ${avatarBorderColor || profile.avatar_border_color || 'rgba(16, 185, 129, 0.8)'}`, borderRadius: '18px', padding: '2px', background: 'rgba(0,0,0,0.4)' }}>
-                      <MinecraftAvatar skinDataUrl={skinUrl} size={72} />
+                    <div style={{ border: `2px solid ${resolvedBorder}`, borderRadius: 'var(--dv-radius-md)', padding: '2px', background: 'rgba(0,0,0,0.45)', flexShrink: 0 }}>
+                      <MinecraftAvatar skinDataUrl={skinUrl} size={52} />
                     </div>
                   )}
 
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                       {profile.badge && <span style={getBadgeStyle(profile.badge)}>{getBadgeText(profile.badge)}</span>}
-                      <span style={{ fontSize: '26px', fontWeight: 900, color: '#fff' }}>
-                        {profile.username || profile.name}
+                      <span className="dl-eyebrow" style={{ color: profile.is_admin ? 'var(--dl-accent)' : 'var(--dv-text-secondary)' }}>
+                        {profile.is_admin ? (isRu ? 'Администратор' : 'Admin') : (isRu ? 'Игрок' : 'Player')}
                       </span>
                     </div>
-                    <span style={{ fontSize: '12px', color: '#a1a1aa', fontWeight: 600 }}>
-                      {profile.is_admin ? (lang === 'ru' ? 'Администратор сервера' : 'Server Administrator') : (lang === 'ru' ? 'Игрок сообщества' : 'Community Player')}
-                    </span>
+                    <div className="dl-display" style={{ fontSize: '19px', color: 'var(--dv-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {profile.username || profile.name}
+                    </div>
                   </div>
                 </div>
 
-                <div style={{ marginTop: '24px', flexGrow: 1 }}>
-                  {(statusText || statusEmoji) && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'rgba(0,0,0,0.4)', padding: '12px 16px', borderRadius: '14px', border: '1px solid rgba(255,255,255,0.1)', color: '#fff', fontSize: '14px', fontWeight: 700 }}>
-                      <span>{statusEmoji}</span><span>{statusText}</span>
-                    </div>
-                  )}
+                <div style={{ position: 'relative', zIndex: 2, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                  <div style={{ fontSize: '12px', color: statusText ? 'var(--dv-text-primary)' : 'var(--dv-text-muted)', display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0 }}>
+                    <span>{statusEmoji}</span>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {statusText || (isRu ? 'Статус не задан' : 'No status')}
+                    </span>
+                  </div>
 
-                  {(bioText || profile.bio) && (
-                    <div style={{ marginTop: '16px', color: '#d4d4d8', fontSize: '13px', lineHeight: 1.6, fontStyle: 'italic', borderLeft: '3px solid #a78bfa', paddingLeft: '12px' }}>
-                      "{bioText || profile.bio}"
-                    </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyUuid}
+                    className="dl-glass-elevated dl-mono"
+                    style={{
+                      fontSize: '11px',
+                      color: copiedUuid ? 'var(--dl-accent)' : 'var(--dv-text-secondary)',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '4px 8px',
+                      borderRadius: 'var(--dv-radius-sm)',
+                    }}
+                  >
+                    <i className={`fa-solid ${copiedUuid ? 'fa-check' : 'fa-copy'}`} />
+                    {copiedUuid ? (isRu ? 'Скопировано' : 'Copied') : `${(profile.uuid || '').replace(/-/g, '').substring(0, 10)}...`}
+                  </button>
+                </div>
+              </div>
+
+              {/* Живая 3D витрина персонажа */}
+              <GlassPanel variant="glass" padding="14px" style={{ flex: 1, minHeight: '270px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span className="dl-eyebrow">{isRu ? '3D Модель' : '3D Character'}</span>
+                  <span className="dl-mono" style={{ fontSize: '11px', fontWeight: 700, color: 'var(--dl-accent)' }}>
+                    {skinVariant === 'classic' ? 'Steve (4px)' : 'Alex (3px)'}
+                  </span>
+                </div>
+
+                <div style={{ flex: 1, minHeight: '185px', background: 'radial-gradient(circle, rgba(255,255,255,0.06) 0%, transparent 72%)', borderRadius: 'var(--dv-radius-md)', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  {loading ? (
+                    <i className="fa-solid fa-circle-notch fa-spin" style={{ color: 'var(--dl-accent)', fontSize: '22px' }} />
+                  ) : (
+                    <SkinViewer
+                      skinDataUrl={skinUrl}
+                      capeDataUrl={capeUrl}
+                      skinVariant={skinVariant}
+                      fillContainer={true}
+                      autoRotate={studioAutoRotate}
+                      isWalking={studioIsWalking}
+                    />
                   )}
                 </div>
 
-
-              </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', flexShrink: 0 }}>
+                  <DvButton
+                    variant={studioAutoRotate ? 'primary' : 'secondary'}
+                    size="sm"
+                    icon={studioAutoRotate ? 'fa-pause' : 'fa-play'}
+                    onClick={() => setStudioAutoRotate(!studioAutoRotate)}
+                  >
+                    {studioAutoRotate ? (isRu ? 'Вращение' : 'Rotate') : (isRu ? 'Пауза' : 'Pause')}
+                  </DvButton>
+                  <DvButton
+                    variant={studioIsWalking ? 'primary' : 'secondary'}
+                    size="sm"
+                    icon="fa-person-walking"
+                    onClick={() => setStudioIsWalking(!studioIsWalking)}
+                  >
+                    {studioIsWalking ? (isRu ? 'Идёт' : 'Walk') : (isRu ? 'Стоит' : 'Idle')}
+                  </DvButton>
+                </div>
+              </GlassPanel>
             </div>
 
-            {/* RIGHT COLUMN: 3D Skin Showcase */}
-            <div style={{
-              ...glassCard,
-              padding: '0px',
+            {/* ПРАВАЯ МОДУЛЬНАЯ ОБЛАСТЬ: Отдельные матовые карточки */}
+            <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', flexShrink: 0 }}>
+                <DvSegmented
+                  size="sm"
+                  value={activeTab === '2fa_setup' || activeTab === '2fa_disable' ? 'security' : activeTab}
+                  onChange={setActiveTab}
+                  items={[
+                    { id: 'style', label: isRu ? 'Стиль и статус' : 'Style & Status', icon: 'fa-palette' },
+                    { id: 'skin', label: isRu ? 'Скин и плащ' : 'Skin & Cape', icon: 'fa-shirt' },
+                    { id: 'security', label: isRu ? 'Безопасность' : 'Security', icon: 'fa-shield-halved' },
+                  ]}
+                />
+              </div>
+
+              {uploadStatus && (
+                <GlassPanel
+                  variant="elevated"
+                  padding="10px 14px"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    flexShrink: 0,
+                    borderColor: uploadStatus.type === 'error' ? 'rgba(248,113,113,0.4)' : 'var(--dl-accent-border)',
+                    color: uploadStatus.type === 'error' ? 'var(--dv-danger)' : 'var(--dl-accent)',
+                  }}
+                >
+                  <i className={`fa-solid ${uploadStatus.type === 'error' ? 'fa-circle-xmark' : 'fa-circle-check'}`} />
+                  <span style={{ flex: 1 }}>{uploadStatus.text}</span>
+                  <button type="button" onClick={() => setUploadStatus(null)} style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer' }}>
+                    <i className="fa-solid fa-xmark" />
+                  </button>
+                </GlassPanel>
+              )}
+
+              <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px', paddingRight: '4px' }}>
+                {activeTab === '2fa_setup' && setupData && (
+                  <TwoFactorSetupView
+                    setupData={setupData}
+                    onBack={() => setActiveTab('security')}
+                    onComplete={() => {
+                      setTwoFactorEnabled(true);
+                      setActiveTab('security');
+                      setUploadStatus({ type: 'success', text: isRu ? 'Двухфакторная аутентификация успешно включена!' : '2FA Protection enabled!' });
+                    }}
+                    lang={lang}
+                  />
+                )}
+
+                {activeTab === '2fa_disable' && (
+                  <TwoFactorDisableView
+                    onBack={() => setActiveTab('security')}
+                    onComplete={() => {
+                      setTwoFactorEnabled(false);
+                      setActiveTab('security');
+                      setUploadStatus({ type: 'success', text: isRu ? 'Двухфакторная аутентификация отключена' : '2FA Protection disabled' });
+                    }}
+                    lang={lang}
+                  />
+                )}
+
+                {activeTab === 'style' && (
+                  <>
+                    <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                        <span className="dl-eyebrow">{isRu ? 'Фон карточки профиля' : 'Profile Card Background'}</span>
+                        <DvButton variant="secondary" size="sm" icon="fa-image" onClick={handleUploadBackground}>
+                          {isRu ? 'Загрузить фон / GIF' : 'Upload Image / GIF'}
+                        </DvButton>
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                        {Object.keys(PRESET_GRADIENTS).map((key) => {
+                          const active = profileBgType === 'preset' && profileBgValue === key;
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => handleSelectPreset(key)}
+                              style={{
+                                width: '36px',
+                                height: '36px',
+                                borderRadius: 'var(--dv-radius-md)',
+                                border: active ? '2px solid var(--dv-text-primary)' : '1px solid var(--dl-border-strong)',
+                                background: PRESET_GRADIENTS[key],
+                                cursor: 'pointer',
+                              }}
+                              title={key}
+                            />
+                          );
+                        })}
+                      </div>
+                    </GlassPanel>
+
+                    <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                      <span className="dl-eyebrow">{isRu ? 'Аватар и рамка' : 'Avatar & Border Color'}</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                        <DvSegmented
+                          size="sm"
+                          value={avatarType}
+                          onChange={handleSwitchAvatarType}
+                          items={[
+                            { id: 'minecraft', label: isRu ? 'Голова скина' : 'Minecraft Head', icon: 'fa-cube' },
+                            { id: 'custom', label: isRu ? 'Свой аватар' : 'Custom Avatar', icon: 'fa-image' },
+                          ]}
+                        />
+                        {avatarType === 'custom' && (
+                          <DvButton variant="secondary" size="sm" icon="fa-upload" onClick={handleUploadAvatar}>
+                            {isRu ? 'Загрузить фото (≤2МБ)' : 'Upload (≤2MB)'}
+                          </DvButton>
+                        )}
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        {['#a78bfa', '#10b981', '#3b82f6', '#f59e0b', '#ec4899', '#ef4444', '#06b6d4', '#eab308'].map(color => (
+                          <button
+                            key={color}
+                            type="button"
+                            onClick={() => handleSelectBorderColor(color)}
+                            style={{
+                              width: '26px',
+                              height: '26px',
+                              borderRadius: '50%',
+                              background: color,
+                              border: avatarBorderColor === color ? '2.5px solid #fff' : '1.5px solid var(--dl-border)',
+                              cursor: 'pointer',
+                            }}
+                          />
+                        ))}
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginLeft: '4px' }}>
+                          <input
+                            type="color"
+                            value={avatarBorderColor}
+                            onChange={(e) => handleSelectBorderColor(e.target.value)}
+                            style={{ width: '28px', height: '28px', padding: 0, border: 'none', borderRadius: '6px', cursor: 'pointer', background: 'transparent' }}
+                          />
+                          <span className="dl-mono" style={{ fontSize: '12px', color: 'var(--dv-text-secondary)' }}>{avatarBorderColor}</span>
+                        </div>
+                      </div>
+                    </GlassPanel>
+
+                    <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <span className="dl-eyebrow">{isRu ? 'Статус и о себе' : 'Status & Bio'}</span>
+                      <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                        <EmojiPicker value={statusEmoji} onChange={setStatusEmoji} lang={lang} />
+                        <input
+                          type="text"
+                          placeholder={isRu ? 'Чем вы сейчас занимаетесь?' : 'What are you doing now?'}
+                          value={statusText}
+                          onChange={(e) => setStatusText(e.target.value)}
+                          maxLength={50}
+                          style={{ flex: 1 }}
+                        />
+                      </div>
+                      <textarea
+                        placeholder={isRu ? 'Расскажите о себе...' : 'Write bio description...'}
+                        value={bioText}
+                        onChange={(e) => setBioText(e.target.value)}
+                        maxLength={150}
+                        style={{ minHeight: '64px', resize: 'vertical' }}
+                      />
+                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        <DvButton variant="primary" size="md" icon="fa-floppy-disk" onClick={handleSaveStatus}>
+                          {isRu ? 'Сохранить изменения' : 'Save Style & Status'}
+                        </DvButton>
+                      </div>
+                    </GlassPanel>
+                  </>
+                )}
+
+                {activeTab === 'skin' && (
+                  <>
+                    <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <span className="dl-eyebrow">{isRu ? 'Модель рук персонажа' : 'Character Arm Model'}</span>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                        {[
+                          { id: 'classic', label: 'Classic (Steve)', desc: isRu ? '4px стандартные руки' : '4px classic arms', icon: 'fa-user-large' },
+                          { id: 'slim', label: 'Slim (Alex)', desc: isRu ? '3px тонкие руки' : '3px slim arms', icon: 'fa-user-ninja' },
+                        ].map(v => {
+                          const active = skinVariant === v.id;
+                          return (
+                            <button
+                              key={v.id}
+                              type="button"
+                              onClick={() => handleToggleSkinVariant(v.id)}
+                              className="dl-glass-subtle"
+                              style={{
+                                padding: '12px',
+                                borderColor: active ? 'var(--dl-accent-border)' : 'var(--dl-border)',
+                                background: active ? 'var(--dl-accent-soft)' : undefined,
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '10px',
+                                textAlign: 'left',
+                              }}
+                            >
+                              <div style={{
+                                width: '34px',
+                                height: '34px',
+                                borderRadius: 'var(--dv-radius-sm)',
+                                background: active ? 'var(--dl-accent)' : 'rgba(255,255,255,0.06)',
+                                color: active ? 'var(--dl-accent-fg)' : 'var(--dv-text-muted)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexShrink: 0,
+                              }}>
+                                <i className={`fa-solid ${v.icon}`} />
+                              </div>
+                              <div>
+                                <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>{v.label}</div>
+                                <div style={{ fontSize: '11px', color: 'var(--dv-text-muted)' }}>{v.desc}</div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </GlassPanel>
+
+                    <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                        <div style={{ width: '40px', height: '40px', borderRadius: 'var(--dv-radius-md)', background: 'var(--dl-accent-soft)', border: '1px solid var(--dl-accent-border)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--dl-accent)' }}>
+                          <i className="fa-solid fa-file-arrow-up" style={{ fontSize: '16px' }} />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
+                            {isRu ? 'Скин персонажа (PNG)' : 'Character Skin (PNG)'}
+                          </div>
+                          <div style={{ fontSize: '12px', color: 'var(--dv-text-muted)' }}>
+                            {isRu ? 'Форматы 64x64 или 64x32 пикселя' : '64x64 or 64x32 PNG file'}
+                          </div>
+                        </div>
+                      </div>
+                      <DvButton variant="primary" size="sm" icon="fa-upload" onClick={handleUploadSkin}>
+                        {isRu ? 'Загрузить скин' : 'Upload Skin'}
+                      </DvButton>
+                    </GlassPanel>
+
+                    <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                        <div style={{ width: '40px', height: '40px', borderRadius: 'var(--dv-radius-md)', background: 'rgba(255,255,255,0.06)', border: '1px solid var(--dl-border)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--dv-text-primary)' }}>
+                          <i className="fa-solid fa-vest-patches" style={{ fontSize: '16px' }} />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
+                            {isRu ? 'Плащ персонажа (PNG)' : 'Character Cape (PNG)'}
+                          </div>
+                          <div style={{ fontSize: '12px', color: 'var(--dv-text-muted)' }}>
+                            {isRu ? 'Отображается за спиной в лаунчере и игре' : 'Displayed on character back'}
+                          </div>
+                        </div>
+                      </div>
+                      <DvButton variant="secondary" size="sm" icon="fa-circle-chevron-up" onClick={handleUploadCape}>
+                        {isRu ? 'Загрузить плащ' : 'Upload Cape'}
+                      </DvButton>
+                    </GlassPanel>
+                  </>
+                )}
+
+                {activeTab === 'security' && (
+                  <>
+                    <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                        <i className="fa-solid fa-shield-halved" style={{ color: 'var(--dl-accent)', fontSize: '18px' }} />
+                        <div>
+                          <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
+                            {isRu ? 'Двухфакторная аутентификация (2FA)' : 'Two-Factor Authentication (2FA)'}
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)' }}>Google Authenticator, Authy, Yandex Key</div>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <span style={{
+                          height: '34px',
+                          padding: '0 10px',
+                          borderRadius: 'var(--dv-radius-sm)',
+                          fontSize: '12px',
+                          fontWeight: 600,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          background: twoFactorEnabled ? 'var(--dl-accent-soft)' : 'rgba(255,255,255,0.05)',
+                          border: `1px solid ${twoFactorEnabled ? 'var(--dl-accent-border)' : 'var(--dl-border)'}`,
+                          color: twoFactorEnabled ? 'var(--dl-accent)' : 'var(--dv-text-muted)',
+                        }}>
+                          {twoFactorEnabled ? (isRu ? 'Подключено' : 'Enabled') : (isRu ? 'Отключено' : 'Disabled')}
+                        </span>
+                        {twoFactorEnabled ? (
+                          <DvButton variant="danger" size="sm" icon="fa-unlock" onClick={() => setActiveTab('2fa_disable')}>
+                            {isRu ? 'Отключить' : 'Disable'}
+                          </DvButton>
+                        ) : (
+                          <DvButton variant="primary" size="sm" icon="fa-shield-halved" onClick={handleStart2FA}>
+                            {isRu ? 'Настроить' : 'Setup 2FA'}
+                          </DvButton>
+                        )}
+                      </div>
+                    </GlassPanel>
+
+                    <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', borderColor: profile.google_email ? 'var(--dl-accent-border)' : 'rgba(245,166,35,0.34)' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                        <div style={{
+                          width: '34px',
+                          height: '34px',
+                          borderRadius: 'var(--dv-radius-md)',
+                          background: profile.google_email ? 'var(--dl-accent-soft)' : 'rgba(245,166,35,0.14)',
+                          color: profile.google_email ? 'var(--dl-accent)' : 'var(--dv-warning)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}>
+                          <i className={profile.google_email ? 'fa-brands fa-google' : 'fa-solid fa-circle-exclamation'} />
+                        </div>
+                        <div>
+                          <div className="dl-eyebrow">
+                            {profile.google_email ? (isRu ? 'Google верифицирован' : 'Google Verified') : (isRu ? 'Google не привязан' : 'Not Linked')}
+                          </div>
+                          <div style={{ fontSize: '13px', color: 'var(--dv-text-primary)', fontWeight: 600 }}>
+                            {profile.google_email || (isRu ? 'Привяжите Google для быстрого входа' : 'Link Google account')}
+                          </div>
+                        </div>
+                      </div>
+
+                      {profile.google_email ? (
+                        <DvButton variant="danger" size="sm" loading={googleLoading} onClick={handleUnlinkGoogle}>
+                          {isRu ? 'Отвязать' : 'Unlink'}
+                        </DvButton>
+                      ) : (
+                        <DvButton variant="primary" size="sm" icon="fa-brands fa-google" loading={googleLoading} onClick={handleLinkGoogle}>
+                          {isRu ? 'Привязать' : 'Link'}
+                        </DvButton>
+                      )}
+                    </GlassPanel>
+
+                    <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <span className="dl-eyebrow">{isRu ? 'Смена пароля' : 'Change Password'}</span>
+                      <form onSubmit={handleSavePassword} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
+                          <input type="password" placeholder={isRu ? 'Текущий пароль' : 'Current Password'} value={oldPassword} onChange={(e) => setOldPassword(e.target.value)} required />
+                          <input type="password" placeholder={isRu ? 'Новый пароль' : 'New Password'} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required />
+                          <input type="password" placeholder={isRu ? 'Повторите' : 'Confirm'} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required />
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                          {passwordStatus ? (
+                            <span style={{ fontSize: '12px', fontWeight: 600, color: passwordStatus.type === 'error' ? 'var(--dv-danger)' : 'var(--dl-accent)' }}>
+                              {passwordStatus.text}
+                            </span>
+                          ) : <span />}
+                          <DvButton type="submit" variant="secondary" size="sm" loading={passwordLoading}>
+                            {isRu ? 'Обновить пароль' : 'Update Password'}
+                          </DvButton>
+                        </div>
+                      </form>
+                    </GlassPanel>
+
+                    <GlassPanel variant="glass" padding="14px 16px" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                      <span style={{ fontSize: '12.5px', color: 'var(--dv-text-secondary)' }}>
+                        {isRu ? 'Завершить текущую сессию аккаунта на этом ПК' : 'Sign out from this device'}
+                      </span>
+                      <DvButton variant="danger" size="sm" icon="fa-right-from-bracket" onClick={onLogout}>
+                        {isRu ? 'Выйти из аккаунта' : 'Logout'}
+                      </DvButton>
+                    </GlassPanel>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )
+      ) : (
+        /* ПУБЛИЧНАЯ ВИТРИНА ИГРОКА */
+        <div className="dl-profile-public" style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+          <div
+            style={{
+              ...currentBgStyle,
+              position: 'relative',
+              borderRadius: 'var(--dv-radius-lg)',
+              border: '1px solid var(--dl-border)',
+              overflow: 'hidden',
               display: 'flex',
               flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              height: '100%',
-              width: '100%',
-              boxSizing: 'border-box',
-              overflow: 'hidden'
-            }}>
+              padding: '28px',
+              minHeight: '320px',
+            }}
+          >
+            <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(180deg, rgba(10,10,14,0.42) 0%, rgba(10,10,14,0.88) 100%)', zIndex: 1 }} />
+
+            <div style={{ position: 'relative', zIndex: 2, display: 'flex', flexDirection: 'column', height: '100%' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '18px' }}>
+                {avatarType === 'custom' && avatarUrl ? (
+                  <img
+                    src={finalAvatarUrl}
+                    alt="Avatar"
+                    style={{
+                      width: '78px',
+                      height: '78px',
+                      borderRadius: 'var(--dv-radius-lg)',
+                      objectFit: 'cover',
+                      border: `2.5px solid ${resolvedBorder}`,
+                    }}
+                  />
+                ) : (
+                  <div style={{ border: `2.5px solid ${resolvedBorder}`, borderRadius: 'var(--dv-radius-lg)', padding: '2px', background: 'rgba(0,0,0,0.45)' }}>
+                    <MinecraftAvatar skinDataUrl={skinUrl} size={72} />
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    {profile.badge && <span style={getBadgeStyle(profile.badge)}>{getBadgeText(profile.badge)}</span>}
+                    <dv-blur-text
+                      class="dl-page-title"
+                      text={profile.username || profile.name}
+                      by="chars"
+                      delay="25"
+                    />
+                  </div>
+                  <span className="dl-eyebrow" style={{ color: profile.is_admin ? 'var(--dl-accent)' : 'var(--dv-text-secondary)' }}>
+                    {profile.is_admin ? (isRu ? 'Администратор сервера' : 'Server Administrator') : (isRu ? 'Игрок сообщества' : 'Community Player')}
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ marginTop: '22px', flex: 1, display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {(statusText || statusEmoji) && (
+                  <GlassPanel variant="elevated" padding="12px 16px" style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--dv-text-primary)', fontSize: '14px', fontWeight: 600 }}>
+                    <span>{statusEmoji}</span>
+                    <span>{statusText}</span>
+                  </GlassPanel>
+                )}
+
+                {(bioText || profile.bio) && (
+                  <GlassPanel variant="glass" padding="12px 14px" style={{ color: 'var(--dv-text-secondary)', fontSize: '13px', lineHeight: 1.55 }}>
+                    {bioText || profile.bio}
+                  </GlassPanel>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', flexDirection: 'column', minHeight: '320px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+              <span className="dl-eyebrow">{isRu ? '3D Модель игрока' : '3D Player Model'}</span>
+              <span className="dl-mono" style={{ fontSize: '11px', color: 'var(--dl-accent)' }}>
+                {skinVariant === 'classic' ? 'Steve' : 'Alex'}
+              </span>
+            </div>
+            <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               {loading ? (
-                <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1.5, ease: "linear" }}
-                  style={{ width: '45px', height: '45px', border: '4px solid rgba(167, 139, 250, 0.1)', borderTopColor: '#a78bfa', borderRadius: '50%' }} />
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: 'var(--dv-text-secondary)' }}>
+                  <i className="fa-solid fa-circle-notch fa-spin" style={{ color: 'var(--dl-accent)' }} />
+                  <span>{isRu ? 'Загрузка модели...' : 'Loading model...'}</span>
+                </div>
               ) : (
                 <SkinViewer skinDataUrl={skinUrl} capeDataUrl={capeUrl} skinVariant={skinVariant} fillContainer={true} />
               )}
             </div>
-          </div>
-        )}
-
-      </div>
+          </GlassPanel>
+        </div>
+      )}
     </div>
   );
 }

@@ -57,20 +57,19 @@ export function getBadgeStyle(badge) {
   }
   
   return {
-    fontSize: '9px',
-    fontWeight: 900,
+    fontFamily: 'var(--dv-font-sans)',
+    fontSize: '9.5px',
+    fontWeight: 700,
     color: '#fff',
     background: gradient,
     border: `1px solid ${border}`,
     padding: '2px 7px',
-    borderRadius: '5px',
+    borderRadius: '4px',
     textTransform: 'uppercase',
-    letterSpacing: '0.6px',
+    letterSpacing: '0.5px',
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    textShadow: '0 1px 2px rgba(0,0,0,0.4)',
-    boxShadow: '0 2px 4px rgba(0,0,0,0.15)'
   };
 }
 

@@ -24,28 +24,42 @@ let mainWindow;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1050, 
-    height: 650, 
-    resizable: false, 
-    frame: false, 
+    width: 1100,
+    height: 680,
+    minWidth: 860,
+    minHeight: 560,
+    resizable: true,
+    maximizable: true,
+    frame: false,
     transparent: true,
     icon: path.join(__dirname, '..', 'icon.ico'),
-    webPreferences: { 
-      preload: path.join(__dirname, 'preload.js'), 
-      nodeIntegration: false, 
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      nodeIntegration: false,
       contextIsolation: true,
       webSecurity: true
     }
   });
-  
-  mainWindow.webContents.setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36");
-  
-  mainWindow.setMenu(null); 
 
-  
+  mainWindow.on('maximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window-maximized-changed', true);
+    }
+  });
+
+  mainWindow.on('unmaximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window-maximized-changed', false);
+    }
+  });
+
+  mainWindow.webContents.setUserAgent("Mozilla/5.0 (Windows NT 5.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36".replace("Windows NT 5.0", "Windows NT 10.0"));
+
+  mainWindow.setMenu(null);
+
   // Режим разработчика
   mainWindow.webContents.openDevTools();
-  
+
   // Настраиваем автоапдейтер
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
@@ -77,7 +91,7 @@ function createWindow() {
   ipcMain.on('restart-and-install', () => {
     autoUpdater.quitAndInstall(false, true);
   });
-  
+
   // Грузим собранный билд React из папки dist-ui
   mainWindow.loadFile(path.join(__dirname, '..', 'dist-ui', 'index.html'));
 }
@@ -116,8 +130,8 @@ app.whenReady().then(() => {
   initDiscord();
 });
 
-app.on('window-all-closed', () => { 
-  if (process.platform !== 'darwin') app.quit(); 
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
 });
 
 // Сброс статуса в offline при закрытии лаунчера
@@ -174,12 +188,18 @@ app.on('before-quit-legacy', () => {
 */
 
 // Обработка кнопок интерфейса
-ipcMain.on('window-minimize', () => { 
-  if (mainWindow) mainWindow.minimize(); 
+ipcMain.on('window-minimize', () => {
+  if (mainWindow) mainWindow.minimize();
 });
 
-ipcMain.on('window-close', () => { 
-  app.quit(); 
+ipcMain.on('window-maximize', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+  else mainWindow.maximize();
+});
+
+ipcMain.on('window-close', () => {
+  app.quit();
 });
 
 ipcMain.on('check-for-updates', () => {
@@ -239,7 +259,7 @@ ipcMain.on('update-pack', async (event, pack) => {
 
     // 2. Берем точный путь из твоего JSON (clientDir)
     const rootPath = path.join(app.getPath('appData'), 'div-launcher', pack.clientDir);
-    
+
     if (!fs.existsSync(rootPath)) {
       fs.mkdirSync(rootPath, { recursive: true });
     }
@@ -248,7 +268,7 @@ ipcMain.on('update-pack', async (event, pack) => {
 
     // Начинаем скачивание архива
     event.reply('launch-progress', { stage: 'download_mods', percent: 0, detail: 'Подготовка к загрузке сборки...' });
-    
+
     const response = await axios({
       url: pack.packZipUrl, // ИСПОЛЬЗУЕМ ПРАВИЛЬНОЕ ПОЛЕ
       method: 'GET',
@@ -259,7 +279,7 @@ ipcMain.on('update-pack', async (event, pack) => {
     let downloaded = 0;
 
     const writer = fs.createWriteStream(zipPath);
-    
+
     response.data.on('data', (chunk) => {
       downloaded += chunk.length;
       if (totalLength) {
@@ -277,12 +297,12 @@ ipcMain.on('update-pack', async (event, pack) => {
 
     // Распаковка архива
     event.reply('launch-progress', { stage: 'download_mods', percent: 99, detail: 'Распаковка файлов...' });
-    
+
     const zip = new AdmZip(zipPath);
-    zip.extractAllTo(rootPath, true); 
+    zip.extractAllTo(rootPath, true);
 
     fs.unlinkSync(zipPath);
-    
+
     event.reply('update-done');
 
   } catch (error) {
