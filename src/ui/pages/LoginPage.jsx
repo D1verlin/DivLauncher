@@ -1,6 +1,27 @@
 import React, { useState } from 'react';
+import { motion } from 'framer-motion';
 import { useTranslation } from '../utils/i18n';
-import { GlassPanel, DvButton, DvSegmented, Divider } from '../components/dv';
+import { GlassPanel, DvButton, Divider } from '../components/dv';
+import appIcon from '../../../icon.png';
+
+function SmoothReveal({ show, children }) {
+  return (
+    <div
+      style={{
+        display: 'grid',
+        gridTemplateRows: show ? '1fr' : '0fr',
+        opacity: show ? 1 : 0,
+        marginTop: show ? '13px' : '0px',
+        pointerEvents: show ? 'auto' : 'none',
+        transition:
+          'grid-template-rows 220ms var(--dv-ease), opacity 180ms var(--dv-ease), margin-top 220ms var(--dv-ease)',
+      }}
+      aria-hidden={!show}
+    >
+      <div style={{ overflow: 'hidden' }}>{children}</div>
+    </div>
+  );
+}
 
 export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
   const { lang, t } = useTranslation();
@@ -175,80 +196,204 @@ export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
       ? 'fa-circle-check'
       : 'fa-circle-info';
 
+  const isRu = lang === 'ru';
+
+  const modeTabs = [
+    { id: 'login', label: t('login_btn_tab') },
+    { id: 'register', label: t('login_reg_tab') },
+    { id: 'offline', label: t('login_offline_tab') },
+  ];
+
+  const showPassword = loginMode === 'login' || loginMode === 'register';
+  const showConfirm = loginMode === 'register';
+  const showGoogle = loginMode !== 'offline';
+
+  const cardHeading =
+    loginMode === 'register'
+      ? (isRu ? 'Создание аккаунта' : 'Create Account')
+      : loginMode === 'offline'
+      ? (isRu ? 'Офлайн-режим' : 'Offline Mode')
+      : (isRu ? 'Добро пожаловать' : 'Welcome Back');
+
+  const cardSubtitle =
+    loginMode === 'register'
+      ? (isRu ? 'Зарегистрируйте профиль для синхронизации сборок и скинов' : 'Register to sync modpacks and skins')
+      : loginMode === 'offline'
+      ? (isRu ? 'Локальный запуск без подключения к серверу авторизации' : 'Play locally without signing in')
+      : (isRu ? 'Войдите в аккаунт Diverlin, чтобы продолжить' : 'Sign in to your Diverlin account to continue');
+
   return (
     <div
       style={{
         display: 'grid',
-        gridTemplateColumns: '1fr minmax(330px, 400px)',
-        gap: 'clamp(16px, 3vw, 32px)',
+        gridTemplateColumns: '1fr minmax(350px, 410px)',
+        gap: 'clamp(20px, 4vw, 48px)',
         alignItems: 'center',
         width: '100%',
         height: '100%',
-        padding: 'clamp(16px, 3vw, 32px) clamp(20px, 4vw, 48px)',
+        padding: 'clamp(16px, 3vw, 32px) clamp(24px, 5vw, 56px)',
       }}
     >
-      {/* Левая открытая колонка поверх фона */}
-      <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', height: '100%', padding: '20px 0' }}>
-        <div style={{ marginTop: 'auto', marginBottom: 'auto' }}>
-          <dv-blur-text
-            class="dl-hero-title"
-            text="DivLauncher"
-            by="chars"
-            delay="32"
-            style={{ '--dv-text-h2': '42px', marginBottom: '12px' }}
-          />
+      {/* Левая колонка: по центру крупная иконка рядом с названием, описанием и тегами */}
+      <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', height: '100%', padding: '12px 0' }}>
+        <div />
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', maxWidth: '460px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '18px' }}>
+            <img
+              src={appIcon}
+              alt="DivLauncher"
+              style={{
+                width: '64px',
+                height: '64px',
+                objectFit: 'contain',
+                display: 'block',
+                flexShrink: 0,
+                filter: 'drop-shadow(0 6px 18px rgba(0, 0, 0, 0.55))',
+              }}
+            />
+            <dv-blur-text
+              class="dl-hero-title"
+              text="DivLauncher"
+              by="chars"
+              delay="28"
+              style={{ '--dv-text-h2': 'clamp(34px, 4vw, 46px)' }}
+            />
+          </div>
+
           <p
             style={{
               fontSize: '14px',
               color: 'var(--dv-text-secondary)',
-              maxWidth: '380px',
-              lineHeight: 1.55,
-              margin: '10px 0 0 0',
+              lineHeight: 1.6,
+              margin: 0,
             }}
           >
-            {t('login_title')}
+            {isRu
+              ? 'Единый лаунчер для официальных и пользовательских сборок Minecraft с синхронизацией модов, скинами и встроенным чатом.'
+              : 'Unified launcher for official and custom Minecraft modpacks with mod sync, skins, and built-in chat.'}
           </p>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' }}>
+            {[
+              { icon: 'fa-cubes', label: isRu ? 'Облачные сборки' : 'Cloud Modpacks' },
+              { icon: 'fa-bolt', label: isRu ? 'Синхронизация R2' : 'R2 Sync' },
+              { icon: 'fa-shield-halved', label: isRu ? '2FA Защита' : '2FA Security' },
+            ].map((item) => (
+              <span
+                key={item.label}
+                className="dl-glass"
+                style={{
+                  height: '30px',
+                  padding: '0 11px',
+                  borderRadius: 'var(--dv-radius-sm)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '7px',
+                  fontSize: '11.5px',
+                  fontWeight: 600,
+                  color: 'var(--dv-text-secondary)',
+                }}
+              >
+                <i className={`fa-solid ${item.icon}`} style={{ fontSize: '10.5px', color: 'var(--dl-accent)' }} />
+                <span>{item.label}</span>
+              </span>
+            ))}
+          </div>
         </div>
 
-        {onShowUpdatePage && (
+        {onShowUpdatePage ? (
           <div>
             <DvButton variant="secondary" size="sm" icon="fa-arrows-rotate" onClick={onShowUpdatePage}>
-              {lang === 'ru' ? 'Обновления лаунчера' : 'Launcher Updates'}
+              {isRu ? 'Обновления лаунчера' : 'Launcher Updates'}
             </DvButton>
           </div>
-        )}
+        ) : <div />}
       </div>
 
-      {/* Правая стеклянная панель с фиксированной минимальной высотой (ноль скачков между режимами!) */}
+      {/* Правая стеклянная карточка авторизации с плавным изменением высоты */}
       <GlassPanel
-        variant="glass"
-        padding="24px"
+        variant="elevated"
+        padding="26px"
         style={{
           width: '100%',
-          minHeight: '440px',
           display: 'flex',
           flexDirection: 'column',
-          justifyContent: 'space-between',
+          gap: '16px',
         }}
       >
         {!twoFactorRequired ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', flex: 1 }}>
-            <DvSegmented
-              value={loginMode}
-              onChange={(mode) => {
-                setLoginMode(mode);
-                setMessage(null);
-                resetTwoFactor();
+          <>
+            {/* Ровная 3-колоночная панель переключения режимов со скользящим индикатором */}
+            <div
+              role="tablist"
+              className="dl-glass-subtle"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 1fr)',
+                gap: '4px',
+                padding: '4px',
+                borderRadius: 'var(--dv-radius-md)',
               }}
-              items={[
-                { id: 'login', label: t('login_btn_tab') },
-                { id: 'register', label: t('login_reg_tab') },
-                { id: 'offline', label: t('login_offline_tab') },
-              ]}
-              style={{ width: '100%', justifyContent: 'space-between' }}
-            />
+            >
+              {modeTabs.map((tab) => {
+                const active = loginMode === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setLoginMode(tab.id);
+                      setMessage(null);
+                      resetTwoFactor();
+                    }}
+                    style={{
+                      position: 'relative',
+                      height: '32px',
+                      borderRadius: 'var(--dv-radius-sm)',
+                      border: 'none',
+                      background: 'transparent',
+                      color: active ? 'var(--dl-accent-fg)' : 'var(--dv-text-secondary)',
+                      fontSize: '12.5px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      transition: 'color var(--dv-duration-fast) var(--dv-ease)',
+                    }}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="login-mode-pill"
+                        transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                        style={{
+                          position: 'absolute',
+                          inset: 0,
+                          borderRadius: 'var(--dv-radius-sm)',
+                          background: 'var(--dl-accent)',
+                          zIndex: 0,
+                        }}
+                      />
+                    )}
+                    <span style={{ position: 'relative', zIndex: 1 }}>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
-            <form onSubmit={handleAction} style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1 }}>
+            <div>
+              <h2 className="dl-display" style={{ fontSize: '20px', color: 'var(--dv-text-primary)', margin: '0 0 4px 0' }}>
+                {cardHeading}
+              </h2>
+              <p style={{ fontSize: '12.5px', color: 'var(--dv-text-secondary)', margin: 0, lineHeight: 1.45 }}>
+                {cardSubtitle}
+              </p>
+            </div>
+
+            <form onSubmit={handleAction} style={{ display: 'flex', flexDirection: 'column' }}>
               <div>
                 <label style={fieldLabelStyle}>{t('login_username_label')}</label>
                 <input
@@ -260,7 +405,7 @@ export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
                 />
               </div>
 
-              {(loginMode === 'login' || loginMode === 'register') && (
+              <SmoothReveal show={showPassword}>
                 <div>
                   <label style={fieldLabelStyle}>{t('login_password_label')}</label>
                   <input
@@ -268,12 +413,14 @@ export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
                     placeholder={t('login_password_placeholder')}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    required
+                    disabled={!showPassword}
+                    required={showPassword}
+                    tabIndex={showPassword ? 0 : -1}
                   />
                 </div>
-              )}
+              </SmoothReveal>
 
-              {loginMode === 'register' && (
+              <SmoothReveal show={showConfirm}>
                 <div>
                   <label style={fieldLabelStyle}>{t('login_confirm_label')}</label>
                   <input
@@ -281,15 +428,18 @@ export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
                     placeholder={t('login_confirm_placeholder')}
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    required
+                    disabled={!showConfirm}
+                    required={showConfirm}
+                    tabIndex={showConfirm ? 0 : -1}
                   />
                 </div>
-              )}
+              </SmoothReveal>
 
               {message && (
                 <div
                   className="dl-glass-subtle"
                   style={{
+                    marginTop: '13px',
                     padding: '10px 12px',
                     display: 'flex',
                     alignItems: 'center',
@@ -304,47 +454,47 @@ export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
                 </div>
               )}
 
-              <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '6px' }}>
-                <dv-magnetic strength="0.18" style={{ display: 'block', width: '100%' }}>
+              <div style={{ marginTop: '16px' }}>
+                <DvButton
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  full
+                  loading={loading}
+                  icon={getSubmitButtonIcon()}
+                >
+                  {loading ? t('login_loading') : getSubmitButtonText()}
+                </DvButton>
+              </div>
+
+              <SmoothReveal show={showGoogle}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <Divider spacing={0} style={{ flex: 1 }} />
+                    <span style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)' }}>
+                      {isRu ? 'или' : 'or'}
+                    </span>
+                    <Divider spacing={0} style={{ flex: 1 }} />
+                  </div>
+
                   <DvButton
-                    type="submit"
-                    variant="primary"
+                    type="button"
+                    variant="secondary"
                     size="lg"
                     full
-                    loading={loading}
-                    icon={getSubmitButtonIcon()}
+                    disabled={loading || !showGoogle}
+                    tabIndex={showGoogle ? 0 : -1}
+                    icon="fa-brands fa-google"
+                    onClick={handleGoogleLogin}
                   >
-                    {loading ? t('login_loading') : getSubmitButtonText()}
+                    {isRu ? 'Войти через Google' : 'Continue with Google'}
                   </DvButton>
-                </dv-magnetic>
-
-                {loginMode !== 'offline' && (
-                  <>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <Divider spacing={0} style={{ flex: 1 }} />
-                      <span style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)' }}>
-                        {lang === 'ru' ? 'или' : 'or'}
-                      </span>
-                      <Divider spacing={0} style={{ flex: 1 }} />
-                    </div>
-
-                    <DvButton
-                      type="button"
-                      variant="secondary"
-                      full
-                      disabled={loading}
-                      icon="fa-brands fa-google"
-                      onClick={handleGoogleLogin}
-                    >
-                      {lang === 'ru' ? 'Войти через Google' : 'Continue with Google'}
-                    </DvButton>
-                  </>
-                )}
-              </div>
+                </div>
+              </SmoothReveal>
             </form>
-          </div>
+          </>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', flex: 1 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--dl-accent)', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>
                 <i className="fa-solid fa-shield-halved" />
@@ -358,7 +508,7 @@ export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
               </p>
             </div>
 
-            <form onSubmit={handleAction} style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1 }}>
+            <form onSubmit={handleAction} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div>
                 <label style={fieldLabelStyle}>{t('login_2fa_label')}</label>
                 <input
@@ -376,7 +526,7 @@ export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
                     fontSize: '20px',
                     fontWeight: 700,
                     letterSpacing: '0.2em',
-                    padding: '12px',
+                    height: '46px',
                   }}
                   required
                 />
@@ -399,7 +549,7 @@ export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
                 </div>
               )}
 
-              <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '4px' }}>
                 <DvButton type="submit" variant="primary" size="lg" full loading={loading} icon="fa-check">
                   {loading ? t('login_loading') : t('login_2fa_confirm_btn')}
                 </DvButton>

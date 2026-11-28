@@ -37,7 +37,8 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
-      webSecurity: true
+      webSecurity: true,
+      devTools: !app.isPackaged
     }
   });
 
@@ -57,8 +58,10 @@ function createWindow() {
 
   mainWindow.setMenu(null);
 
-  // Режим разработчика
-  mainWindow.webContents.openDevTools();
+  // Режим разработчика — DevTools открываются только в локальной разработке и отключены в релизных сборках
+  if (!app.isPackaged) {
+    mainWindow.webContents.openDevTools();
+  }
 
   // Настраиваем автоапдейтер
   autoUpdater.autoDownload = false;
