@@ -261,7 +261,8 @@ async function loadPackManifest(pack, { targetSide = 'client', timeout = 30000 }
       if (status === 404 && hasModsUrl) {
         filesManifest = null;
       } else {
-        throw new Error(`Не удалось получить манифест файлов: ${err.message}`);
+        const statusInfo = status ? `HTTP ${status}` : err.message;
+        throw new Error(`Не удалось получить манифест файлов (${pack.filesManifestUrl}): ${statusInfo}`);
       }
     }
   }
@@ -278,7 +279,9 @@ async function loadPackManifest(pack, { targetSide = 'client', timeout = 30000 }
       }
     } catch (err) {
       if (!filesManifest) {
-        throw new Error(`Не удалось получить список модов: ${err.message}`);
+        const status = err.response && err.response.status;
+        const statusInfo = status ? `HTTP ${status}` : err.message;
+        throw new Error(`Не удалось получить список модов (${pack.modsJsonUrl}): ${statusInfo}`);
       }
     }
   }
@@ -348,7 +351,24 @@ function writeBaseline(rootDir, baseline) {
   }
 }
 
-async function downloadFileAtomic(url, destPath, expectedSha256 = null) {
+/**
+ * Encodes each path segment of a raw HTTP(S) URL using encodeURIComponent.
+ * Used as a 404 fallback for manifests published with unencoded R2 keys
+ * containing literal '%2B', '%20', '%5B', '#', '?', etc.
+ */
+function encodeRawUrlPathSegments(rawUrl) {
+  if (typeof rawUrl !== 'string') return rawUrl;
+  const match = rawUrl.match(/^(https?:\/\/[^/]+)\/(.+)$/i);
+  if (!match) return rawUrl;
+  const [, origin, rawPath] = match;
+  const encodedPath = rawPath
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  return `${origin}/${encodedPath}`;
+}
+
+async function downloadFileAtomicOnce(url, destPath, expectedSha256 = null) {
   const parentDir = path.dirname(destPath);
   if (!fs.existsSync(parentDir)) {
     fs.mkdirSync(parentDir, { recursive: true });
@@ -396,6 +416,40 @@ async function downloadFileAtomic(url, destPath, expectedSha256 = null) {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch {}
     throw err;
+  }
+}
+
+async function downloadFileAtomic(url, destPath, expectedSha256 = null, relPath = null) {
+  try {
+    return await downloadFileAtomicOnce(url, destPath, expectedSha256);
+  } catch (err) {
+    const status = err && err.response && err.response.status;
+    if (status === 404) {
+      const encodedUrl = encodeRawUrlPathSegments(url);
+      if (encodedUrl && encodedUrl !== url) {
+        try {
+          return await downloadFileAtomicOnce(encodedUrl, destPath, expectedSha256);
+        } catch (retryErr) {
+          const retryStatus = retryErr && retryErr.response && retryErr.response.status;
+          const statusPart = retryStatus ? `HTTP ${retryStatus}` : (retryErr.code || retryErr.message);
+          const label = relPath ? `${relPath} (${url})` : url;
+          const wrapped = new Error(`Не удалось скачать файл ${label}: ${statusPart}`);
+          wrapped.status = retryStatus || status;
+          wrapped.url = url;
+          wrapped.relPath = relPath;
+          wrapped.cause = retryErr;
+          throw wrapped;
+        }
+      }
+    }
+    const statusPart = status ? `HTTP ${status}` : (err.code || err.message);
+    const label = relPath ? `${relPath} (${url})` : url;
+    const wrapped = new Error(`Не удалось скачать файл ${label}: ${statusPart}`);
+    wrapped.status = status;
+    wrapped.url = url;
+    wrapped.relPath = relPath;
+    wrapped.cause = err;
+    throw wrapped;
   }
 }
 
@@ -553,7 +607,7 @@ async function syncOfficialPack(pack, rootDir, { targetSide = 'client', onProgre
 
   if (totalDownloads > 0) {
     await runWithConcurrency(toDownload, concurrency, async ({ entry, absPath, reason }) => {
-      const result = await downloadFileAtomic(entry.url, absPath, entry.sha256);
+      const result = await downloadFileAtomic(entry.url, absPath, entry.sha256, entry.path);
       baseline.files[entry.path] = {
         sha256: result.sha256,
         size: result.size,
@@ -793,7 +847,7 @@ async function repairPackIntegrity(
   await runWithConcurrency(toDownload, concurrency, async (entry) => {
     try {
       const absPath = safeResolvePath(rootDir, entry.path);
-      const res = await downloadFileAtomic(entry.url, absPath, entry.sha256);
+      const res = await downloadFileAtomic(entry.url, absPath, entry.sha256, entry.path);
       baseline.files[entry.path] = {
         sha256: res.sha256,
         size: res.size,

@@ -35,6 +35,17 @@ const { S3Client, PutObjectCommand, HeadObjectCommand, ListObjectsV2Command, Del
 const { Upload } = require('@aws-sdk/lib-storage');
 
 const R2_SINGLE_PUT_THRESHOLD = 5 * 1024 * 1024; // 5 MB
+const R2_PUBLIC_BASE_URL = 'https://mc.diverlin.ru';
+
+function buildR2PublicUrl(remoteKey, base = R2_PUBLIC_BASE_URL) {
+  const cleanBase = String(base || R2_PUBLIC_BASE_URL).replace(/\/+$/, '');
+  const cleanKey = String(remoteKey || '').replace(/^\/+/, '');
+  const encodedKey = cleanKey
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  return `${cleanBase}/${encodedKey}`;
+}
 
 function extractHttpErrorMessage(err) {
   if (!err) return 'Неизвестная ошибка';
@@ -148,7 +159,7 @@ async function uploadToR2Direct(filePath, remoteKey, onProgress) {
       ContentType: contentType
     }));
     if (onProgress) onProgress(100);
-    return `https://mc.diverlin.ru/${remoteKey}`;
+    return buildR2PublicUrl(remoteKey);
   }
 
   const fileStream = fs.createReadStream(filePath);
@@ -177,7 +188,7 @@ async function uploadToR2Direct(filePath, remoteKey, onProgress) {
   }
 
   await parallelUploads3.done();
-  return `https://mc.diverlin.ru/${remoteKey}`;
+  return buildR2PublicUrl(remoteKey);
 }
 
 async function uploadBufferToR2Direct(buffer, remoteKey, contentType = 'application/json') {
@@ -192,7 +203,7 @@ async function uploadBufferToR2Direct(buffer, remoteKey, contentType = 'applicat
       ContentLength: buf.length,
       ContentType: contentType
     }));
-    return `https://mc.diverlin.ru/${remoteKey}`;
+    return buildR2PublicUrl(remoteKey);
   }
 
   const parallelUploads3 = new Upload({
@@ -209,7 +220,7 @@ async function uploadBufferToR2Direct(buffer, remoteKey, contentType = 'applicat
   });
 
   await parallelUploads3.done();
-  return `https://mc.diverlin.ru/${remoteKey}`;
+  return buildR2PublicUrl(remoteKey);
 }
 
 // Устанавливаем стандартный User-Agent браузера для обхода защиты Cloudflare от ботов
@@ -760,6 +771,15 @@ async function downloadFile(url, destPath, onProgress, signal = null) {
       try { fs.unlinkSync(destPath); } catch {}
     }
     sysLog(`Download error for ${url}: ${err.message}`);
+    if (!isAbortError(err)) {
+      const status = err.response?.status;
+      const statusText = status ? `HTTP ${status}` : (err.code || err.message);
+      const wrapped = new Error(`Ошибка загрузки (${statusText}): ${url}`);
+      wrapped.status = status;
+      wrapped.url = url;
+      wrapped.cause = err;
+      throw wrapped;
+    }
     throw err;
   } finally {
     if (signal) {
@@ -1136,8 +1156,9 @@ async function resolveLoaderDetails(pack) {
       }
     }
 
-    if (!forgeVersion && pack.installerName) {
-      const match = pack.installerName.match(/forge-(?:[0-9.]+)-([0-9.]+)(?:-[0-9.]+)?-installer\.jar/);
+    const existingInstallerName = pack.installerName || pack.forgeInstallerName;
+    if (!forgeVersion && existingInstallerName) {
+      const match = existingInstallerName.match(/forge-(?:[0-9.]+)-([0-9.]+)(?:-[0-9.]+)?-installer\.jar/);
       if (match) forgeVersion = match[1];
     }
 
@@ -2047,7 +2068,13 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
       event.reply('launch-progress', { stage: 'launch', percent: 100, detail: 'Запуск Minecraft...' });
     } catch (error) {
       sysLog(`[launch-game] CRITICAL ERROR: ${error.stack || error.message}`);
-      event.reply('launch-error', error.message);
+      const status = error?.response?.status || error?.status;
+      const reqUrl = error?.config?.url || error?.url;
+      let userMsg = error?.message || String(error);
+      if (status && reqUrl && !userMsg.includes(reqUrl)) {
+        userMsg = `HTTP ${status} (${reqUrl}): ${userMsg}`;
+      }
+      event.reply('launch-error', userMsg);
     }
   });
   ipcMain.on('kill-game', () => {
@@ -3977,71 +4004,85 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
           });
         }
 
-        // Download v2 remoteFiles (Modrinth links) if present
+        // Backwards compatibility: download legacy v2 remoteFiles only if missing on disk after extraction
         if (Array.isArray(packData.remoteFiles) && packData.remoteFiles.length > 0) {
-          const remoteFiles = packData.remoteFiles;
-          const totalRemote = remoteFiles.length;
-          let completedRemote = 0;
-
-          emitImport({
-            stage: 'downloading_mods',
-            text: `Загрузка модов по ссылкам (0/${totalRemote})...`,
-            percent: 38,
-            current: 0,
-            total: totalRemote
+          const missingRemoteFiles = packData.remoteFiles.filter((rf) => {
+            if (!rf || !rf.path || !Array.isArray(rf.downloads) || !rf.downloads.length) return false;
+            try {
+              const destPath = safeResolvePath(targetClientDir, rf.path);
+              return !fs.existsSync(destPath);
+            } catch {
+              return false;
+            }
           });
 
-          await runWithConcurrency(remoteFiles, 5, async (rf) => {
-            throwIfAborted();
-            if (!rf || !rf.path || !Array.isArray(rf.downloads) || !rf.downloads.length) return;
-            const destPath = safeResolvePath(targetClientDir, rf.path);
-            await fs.promises.mkdir(path.dirname(destPath), { recursive: true });
-            const expectedSha512 = rf.hashes?.sha512 ? String(rf.hashes.sha512).toLowerCase() : null;
-            const tmpDest = `${destPath}.${Date.now()}.tmp`;
+          if (missingRemoteFiles.length > 0) {
+            const totalRemote = missingRemoteFiles.length;
+            let completedRemote = 0;
 
-            let ok = false;
-            let lastErr = null;
-            for (const dlUrl of rf.downloads) {
-              throwIfAborted();
-              try {
-                await downloadFile(dlUrl, tmpDest, null, signal);
-                if (expectedSha512) {
-                  const actualSha512 = await computeFileHash(tmpDest, 'sha512');
-                  if (actualSha512 !== expectedSha512) {
-                    throw new Error(`SHA-512 mismatch for ${rf.path}`);
-                  }
-                }
-                try {
-                  await fs.promises.rename(tmpDest, destPath);
-                } catch {
-                  if (fs.existsSync(destPath)) await fs.promises.unlink(destPath);
-                  await fs.promises.rename(tmpDest, destPath);
-                }
-                ok = true;
-                break;
-              } catch (dlErr) {
-                lastErr = dlErr;
-                try { if (fs.existsSync(tmpDest)) fs.unlinkSync(tmpDest); } catch {}
-                if (signal.aborted || isAbortError(dlErr)) throw dlErr;
-              }
-            }
-            if (!ok) {
-              failedMods.push({
-                name: path.posix.basename(rf.path),
-                path: rf.path,
-                error: lastErr?.message || 'Ошибка загрузки файла'
-              });
-            }
-            completedRemote++;
-            const pct = Math.min(94, Math.round(38 + (completedRemote / totalRemote) * 56));
             emitImport({
               stage: 'downloading_mods',
-              text: `Загрузка модов (${completedRemote}/${totalRemote}): ${path.posix.basename(rf.path)}`,
-              percent: pct,
-              current: completedRemote,
+              text: `Загрузка модов по ссылкам (0/${totalRemote})...`,
+              percent: 38,
+              current: 0,
               total: totalRemote
             });
-          }, signal);
+
+            await runWithConcurrency(missingRemoteFiles, 5, async (rf) => {
+              throwIfAborted();
+              const destPath = safeResolvePath(targetClientDir, rf.path);
+              if (fs.existsSync(destPath)) {
+                completedRemote++;
+                return;
+              }
+              await fs.promises.mkdir(path.dirname(destPath), { recursive: true });
+              const expectedSha512 = rf.hashes?.sha512 ? String(rf.hashes.sha512).toLowerCase() : null;
+              const tmpDest = `${destPath}.${Date.now()}.tmp`;
+
+              let ok = false;
+              let lastErr = null;
+              for (const dlUrl of rf.downloads) {
+                throwIfAborted();
+                try {
+                  await downloadFile(dlUrl, tmpDest, null, signal);
+                  if (expectedSha512) {
+                    const actualSha512 = await computeFileHash(tmpDest, 'sha512');
+                    if (actualSha512 !== expectedSha512) {
+                      throw new Error(`SHA-512 mismatch for ${rf.path}`);
+                    }
+                  }
+                  try {
+                    await fs.promises.rename(tmpDest, destPath);
+                  } catch {
+                    if (fs.existsSync(destPath)) await fs.promises.unlink(destPath);
+                    await fs.promises.rename(tmpDest, destPath);
+                  }
+                  ok = true;
+                  break;
+                } catch (dlErr) {
+                  lastErr = dlErr;
+                  try { if (fs.existsSync(tmpDest)) fs.unlinkSync(tmpDest); } catch {}
+                  if (signal.aborted || isAbortError(dlErr)) throw dlErr;
+                }
+              }
+              if (!ok) {
+                failedMods.push({
+                  name: path.posix.basename(rf.path),
+                  path: rf.path,
+                  error: lastErr?.message || 'Ошибка загрузки файла'
+                });
+              }
+              completedRemote++;
+              const pct = Math.min(94, Math.round(38 + (completedRemote / totalRemote) * 56));
+              emitImport({
+                stage: 'downloading_mods',
+                text: `Загрузка модов (${completedRemote}/${totalRemote}): ${path.posix.basename(rf.path)}`,
+                percent: pct,
+                current: completedRemote,
+                total: totalRemote
+              });
+            }, signal);
+          }
         }
 
         packName = packData.name;
@@ -4595,7 +4636,6 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
       const selectedTopLevelSet = new Set(selectedTopLevel);
 
       const exportOptions = {
-        smartExport: options?.smartExport !== false,
         includeSaves: selectedTopLevelSet.has('saves'),
         includeScreenshots: selectedTopLevelSet.has('screenshots'),
         includeResourcepacks: selectedTopLevelSet.has('resourcepacks'),
@@ -4605,129 +4645,12 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
 
       activeExport = { controller, worker: null, filePath, canceled: false };
 
-      const remoteFiles = [];
-      const excludeRelPaths = new Set();
-
-      if (exportOptions.smartExport && !isOfficial) {
-        const candidateDirs = [];
-        if (selectedTopLevelSet.has('mods')) candidateDirs.push('mods');
-        if (selectedTopLevelSet.has('resourcepacks')) candidateDirs.push('resourcepacks');
-        if (selectedTopLevelSet.has('shaderpacks')) candidateDirs.push('shaderpacks');
-
-        const candidates = [];
-        for (const subDir of candidateDirs) {
-          const fullSub = path.join(clientPath, subDir);
-          if (!fs.existsSync(fullSub)) continue;
-          const walkCand = (dir, relPrefix) => {
-            const entries = fs.readdirSync(dir, { withFileTypes: true });
-            for (const entry of entries) {
-              const full = path.join(dir, entry.name);
-              const rel = `${relPrefix}/${entry.name}`;
-              if (entry.isDirectory()) {
-                if (shouldPruneDir(rel, { ...exportOptions, isOfficial })) continue;
-                walkCand(full, rel);
-              } else if (entry.isFile()) {
-                if (shouldExcludeFile(rel, { ...exportOptions, isOfficial })) continue;
-                try {
-                  const stat = fs.statSync(full);
-                  candidates.push({ fullPath: full, relPath: filterNormalizeRelPath(rel), size: stat.size });
-                } catch {}
-              }
-            }
-          };
-          walkCand(fullSub, subDir);
-        }
-
-        if (candidates.length > 0) {
-          const hashToItems = new Map();
-          for (let i = 0; i < candidates.length; i++) {
-            if (signal.aborted || activeExport.canceled) {
-              emitExport({ stage: 'canceling', percent: 0, text: 'Отмена экспорта...' });
-              return { success: false, canceled: true, error: 'Отменено' };
-            }
-            const item = candidates[i];
-            const pct = Math.round(((i + 1) / candidates.length) * 100);
-            if (i % 3 === 0 || i === candidates.length - 1) {
-              emitExport({
-                stage: 'hashing',
-                percent: pct,
-                current: i + 1,
-                total: candidates.length,
-                currentFile: item.relPath,
-                text: `Вычисление хэшей (${i + 1}/${candidates.length})...`
-              });
-            }
-            try {
-              const sha512 = await computeFileHash(item.fullPath, 'sha512');
-              item.sha512 = sha512;
-              if (!hashToItems.has(sha512)) hashToItems.set(sha512, []);
-              hashToItems.get(sha512).push(item);
-            } catch {}
-          }
-
-          const allHashes = Array.from(hashToItems.keys());
-          const chunkSize = 100;
-          for (let i = 0; i < allHashes.length; i += chunkSize) {
-            if (signal.aborted || activeExport.canceled) {
-              emitExport({ stage: 'canceling', percent: 0, text: 'Отмена экспорта...' });
-              return { success: false, canceled: true, error: 'Отменено' };
-            }
-            const chunk = allHashes.slice(i, i + chunkSize);
-            emitExport({
-              stage: 'resolving_modrinth',
-              percent: Math.round((Math.min(i + chunk.length, allHashes.length) / allHashes.length) * 100),
-              current: Math.min(i + chunk.length, allHashes.length),
-              total: allHashes.length,
-              text: `Поиск ссылок Modrinth (${Math.min(i + chunk.length, allHashes.length)}/${allHashes.length})...`
-            });
-            try {
-              const resp = await axios.post(
-                'https://api.modrinth.com/v2/version_files',
-                { hashes: chunk, algorithm: 'sha512' },
-                {
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'User-Agent': 'DivLauncher/1.0 (https://diverlin.ru)'
-                  },
-                  timeout: 20000,
-                  signal
-                }
-              );
-              const data = resp.data || {};
-              for (const [hash, versionObj] of Object.entries(data)) {
-                if (!versionObj || !Array.isArray(versionObj.files) || !versionObj.files.length) continue;
-                const matchedFile = versionObj.files.find(f => f.hashes?.sha512 === hash) || versionObj.files[0];
-                if (!matchedFile || !matchedFile.url) continue;
-                const matchedItems = hashToItems.get(hash) || [];
-                for (const item of matchedItems) {
-                  remoteFiles.push({
-                    path: item.relPath,
-                    downloads: [matchedFile.url],
-                    hashes: { sha512: hash },
-                    fileSize: item.size
-                  });
-                  excludeRelPaths.add(item.relPath.toLowerCase());
-                }
-              }
-            } catch (modrinthErr) {
-              if (signal.aborted || isAbortError(modrinthErr)) {
-                return { success: false, canceled: true, error: 'Отменено' };
-              }
-              sysLog(`[export-pack-extended] Modrinth hash lookup chunk failed (falling back to bundling): ${modrinthErr.message}`);
-            }
-          }
-        }
-      }
-
       if (signal.aborted || activeExport.canceled) {
         return { success: false, canceled: true, error: 'Отменено' };
       }
 
       const { exportedPack, extraFiles } = prepareExportPackMedia(packToExport, clientPath);
-      const divpackPayload = remoteFiles.length > 0
-        ? { ...exportedPack, formatVersion: 2, remoteFiles }
-        : { ...exportedPack };
-      const divpackOverrideJson = JSON.stringify(divpackPayload, null, 2);
+      const divpackOverrideJson = JSON.stringify(exportedPack, null, 2);
 
       const workerRes = await new Promise((resolve) => {
         let settled = false;
@@ -4744,7 +4667,6 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
             filePath,
             isOfficial,
             options: exportOptions,
-            excludeRelPaths: Array.from(excludeRelPaths),
             divpackOverrideJson,
             extraFiles
           }
@@ -4779,7 +4701,6 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
               success: true,
               filePath,
               totalSize,
-              remoteCount: remoteFiles.length,
               bundledCount: msg.bundledCount || 0
             });
           } else {
@@ -5557,7 +5478,7 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
             }
           }
         });
-        return { success: true, ...resp.data, fileName };
+        return { success: true, ...resp.data, url: buildR2PublicUrl(resolvedKey), fileName };
       } catch (fallbackErr) {
         const msg = fallbackErr.response?.data?.error || fallbackErr.message;
         return { success: false, error: msg };
@@ -6129,7 +6050,7 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
               }
             }
           });
-          publicUrl = resp.data?.url || `https://mc.diverlin.ru/${remoteKey}`;
+          publicUrl = buildR2PublicUrl(remoteKey);
         }
 
         uploaded.push({
@@ -6186,7 +6107,7 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
             }
           }
         });
-        return resp.data?.url || `https://mc.diverlin.ru/${remoteKey}`;
+        return buildR2PublicUrl(remoteKey);
       }
     }, { retries, baseDelayMs: 600, signal, label: `uploadFile ${remoteKey}` });
   }
@@ -6220,7 +6141,7 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
           maxBodyLength: Infinity,
           signal: signal || undefined
         });
-        return resp.data?.url || `https://mc.diverlin.ru/${remoteKey}`;
+        return buildR2PublicUrl(remoteKey);
       }
     }, { retries, baseDelayMs: 600, signal, label: `uploadBuffer ${remoteKey}` });
   }
@@ -6627,9 +6548,18 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
       for (const f of localFiles) {
         const remote = remoteByPath.get(f.relPath);
         if (remote && String(remote.sha256).toLowerCase() === f.sha256.toLowerCase() && remote.url) {
+          const lower = f.relPath.toLowerCase();
+          const isTopLevelModJar = lower.startsWith('mods/') && !lower.slice('mods/'.length).includes('/') && lower.endsWith('.jar');
+          const expectedRemoteKey = isTopLevelModJar
+            ? `DivLauncher/${cleanId}/mods/${path.posix.basename(f.relPath)}`
+            : `DivLauncher/${cleanId}/files/${f.relPath}`;
+          const unencodedExpectedUrl = `${R2_PUBLIC_BASE}/${expectedRemoteKey}`;
+          const canonicalUrl = remote.url === unencodedExpectedUrl
+            ? buildR2PublicUrl(expectedRemoteKey, R2_PUBLIC_BASE)
+            : remote.url;
           reusedEntries.push({
             path: f.relPath,
-            url: remote.url,
+            url: canonicalUrl,
             sha256: f.sha256,
             size: f.size,
             policy: remote.policy || inferDefaultPolicy(f.relPath),
@@ -6934,6 +6864,18 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
       if (pack.installerName) officialEntry.installerName = pack.installerName;
       if (pack.forgeUrl) officialEntry.forgeUrl = pack.forgeUrl;
       if (pack.forgeInstallerName) officialEntry.forgeInstallerName = pack.forgeInstallerName;
+
+      if (
+        officialEntry.loaderType &&
+        officialEntry.loaderType !== 'vanilla' &&
+        (!officialEntry.installerUrl && !officialEntry.forgeUrl)
+      ) {
+        try {
+          await resolveLoaderDetails(officialEntry);
+        } catch (loaderErr) {
+          sysLog(`[promote-pack-to-r2] resolveLoaderDetails warning for ${cleanId}: ${loaderErr.message}`);
+        }
+      }
 
       if (existingIdx > -1) {
         currentPacks[existingIdx] = officialEntry;

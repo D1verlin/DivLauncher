@@ -28,16 +28,12 @@ function formatBytes(bytes) {
 function getExportStageLabel(stage, lang) {
   if (lang === 'ru') {
     switch (stage) {
-      case 'hashing': return 'Хеширование модов...';
-      case 'resolving_modrinth': return 'Поиск модов на Modrinth...';
       case 'archiving': return 'Архивация файлов...';
       case 'canceling': return 'Отмена экспорта...';
       default: return 'Экспорт сборки...';
     }
   }
   switch (stage) {
-    case 'hashing': return 'Hashing mods...';
-    case 'resolving_modrinth': return 'Resolving Modrinth links...';
     case 'archiving': return 'Archiving files...';
     case 'canceling': return 'Canceling export...';
     default: return 'Exporting modpack...';
@@ -71,8 +67,7 @@ export default function ImportExportPage({
   const [exportError, setExportError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Export options & scan
-  const [smartExport, setSmartExport] = useState(true);
+  // Export scan
   const [scanLoading, setScanLoading] = useState(false);
   const [scanEntries, setScanEntries] = useState([]);
   const [selectedEntries, setSelectedEntries] = useState(() => new Set());
@@ -257,16 +252,11 @@ export default function ImportExportPage({
       return;
     }
 
-    const hasModrinthCandidate = selectedList.some((name) => {
-      const lower = name.toLowerCase();
-      return lower === 'mods' || lower === 'resourcepacks' || lower === 'shaderpacks';
-    });
-
     setExportCanceling(false);
     setExportError('');
     setExportResultInfo(null);
     setExportProgressData({
-      stage: smartExport && selectedPack.isCustom !== false && hasModrinthCandidate ? 'hashing' : 'archiving',
+      stage: 'archiving',
       text: lang === 'ru' ? 'Подготовка к экспорту...' : 'Preparing export...',
       percent: 0,
       currentFile: '',
@@ -275,13 +265,10 @@ export default function ImportExportPage({
     });
     setExportStatus('exporting');
 
-    const exportOptions = {
-      smartExport: Boolean(smartExport),
-      selectedEntries: selectedList,
-    };
-
     try {
-      const result = await window.electronAPI.exportPackExtended(selectedPack, exportOptions);
+      const result = await window.electronAPI.exportPackExtended(selectedPack, {
+        selectedEntries: selectedList,
+      });
       const wasCanceled = Boolean(
         result?.canceled ||
         result?.error === 'Отменено' ||
@@ -558,11 +545,6 @@ export default function ImportExportPage({
                   <span>
                     {lang === 'ru' ? 'Экспорт сборки завершён.' : 'Pack export completed.'}
                     {exportResultInfo?.totalSize > 0 ? ` (${formatBytes(exportResultInfo.totalSize)})` : ''}
-                    {exportResultInfo?.remoteCount > 0
-                      ? (lang === 'ru'
-                        ? ` · Ссылок Modrinth: ${exportResultInfo.remoteCount}`
-                        : ` · Modrinth links: ${exportResultInfo.remoteCount}`)
-                      : ''}
                     {exportResultInfo?.bundledCount > 0
                       ? (lang === 'ru'
                         ? ` · Файлов в архиве: ${exportResultInfo.bundledCount}`
@@ -644,32 +626,8 @@ export default function ImportExportPage({
                       gap: '10px',
                     }}
                   >
-                    {/* Smart Export toggle */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, color: 'var(--dv-text-primary)' }}>
-                        <input
-                          type="checkbox"
-                          checked={smartExport}
-                          onChange={(e) => setSmartExport(e.target.checked)}
-                          style={{ accentColor: 'var(--dl-accent)', cursor: 'pointer' }}
-                        />
-                        <span>
-                          {lang === 'ru' ? 'Лёгкий экспорт (ссылки Modrinth)' : 'Smart Export (Modrinth links)'}
-                        </span>
-                      </label>
-                      <div style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)', lineHeight: 1.35 }}>
-                        {smartExport
-                          ? (lang === 'ru'
-                            ? 'Моды с Modrinth будут заменены ссылками — итоговый архив получится намного меньше. Движок, кэши и логи исключаются автоматически.'
-                            : 'Modrinth mods will be replaced with download links, making the archive much smaller. Engine, caches, and logs are excluded automatically.')
-                          : (lang === 'ru'
-                            ? 'Полный оффлайн-архив: все выбранные файлы упаковываются напрямую в ZIP.'
-                            : 'Full offline archive: all selected files are bundled directly into the ZIP.')}
-                      </div>
-                    </div>
-
                     {/* Checklist header + quick actions */}
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', paddingTop: '2px', borderTop: '1px solid var(--dl-border)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
                       <span style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
                         {lang === 'ru' ? 'Что экспортировать' : 'What to export'}
                       </span>
@@ -800,13 +758,6 @@ export default function ImportExportPage({
                           ? `Итого выбрано: ${selectedFileCount} файлов / ${formatBytes(selectedTotalBytes)}`
                           : `Selected total: ${selectedFileCount} files / ${formatBytes(selectedTotalBytes)}`}
                       </span>
-                      {smartExport && selectedEntries.size > 0 && (
-                        <span style={{ fontSize: '11px', color: 'var(--dv-text-muted)' }}>
-                          {lang === 'ru'
-                            ? 'Моды Modrinth → ссылки (архив будет меньше)'
-                            : 'Modrinth mods → links (smaller archive)'}
-                        </span>
-                      )}
                     </div>
                   </div>
                 ) : (
