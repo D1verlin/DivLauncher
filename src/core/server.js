@@ -12,6 +12,7 @@ axios.defaults.proxy = false;
 let serverProcess = null;
 
 const { resolveClientPath, resolveServerPath } = require('./buildsConfig');
+const { syncOfficialPack } = require('./packSync');
 
 const debugLogPath = 'C:\\Users\\Lenovo\\Desktop\\Projects\\DivLauncher\\div_launcher_debug.log';
 
@@ -559,41 +560,22 @@ async function syncServerModpack(event, rootDir, pack) {
     }
   }
 
-  if (pack.modsJsonUrl) {
-    const modsDir = path.join(rootDir, 'mods');
-    if (!fs.existsSync(modsDir)) fs.mkdirSync(modsDir, { recursive: true });
-
-    const clientOnly = ['embeddium', 'rubidium', 'entity_texture_features', 'echo_compass', 'crashassistant', 'crash_assistant', 'jei-', 'journeymap', 'oculus', 'client'];
-    let modsUrls = [];
-    try {
-      const res = await axios.get(`${pack.modsJsonUrl}?t=${Date.now()}`);
-      modsUrls = res.data;
-    } catch (e) { throw new Error(`Не удалось получить список: ${e.message}`); }
-
-    const expectedModsMap = new Map();
-    for (const url of modsUrls) {
-      const filename = decodeURIComponent(url.split('/').pop());
-      if (!clientOnly.some(k => filename.toLowerCase().includes(k))) expectedModsMap.set(filename, url);
-    }
-    
-    const expectedFilenames = Array.from(expectedModsMap.keys());
-    for (const file of fs.readdirSync(modsDir).filter(f => f.endsWith('.jar'))) {
-      if (!expectedFilenames.includes(file)) try { fs.unlinkSync(path.join(modsDir, file)); } catch(e){}
-    }
-
-    const missingFilenames = expectedFilenames.filter(mod => !fs.existsSync(path.join(modsDir, mod)));
-    if (missingFilenames.length > 0) {
-      event.reply('server-log', `Требуется загрузить файлов: ${missingFilenames.length}\n`);
-      for (let i = 0; i < missingFilenames.length; i++) {
-        const filename = missingFilenames[i];
-        if (i % 5 === 0) event.reply('server-log', `Скачивание: ${i + 1}/${missingFilenames.length}\n`);
-        try {
-          const res = await axios.get(expectedModsMap.get(filename), { responseType: 'arraybuffer' });
-          fs.writeFileSync(path.join(modsDir, filename), res.data);
-        } catch (e) { throw new Error(`Сбой сети при скачивании ${filename}: ${e.message}`); }
+  if (pack.filesManifestUrl || pack.modsJsonUrl) {
+    event.reply('server-log', 'Синхронизация файлов сборки сервера...\n');
+    let lastLoggedIndex = -5;
+    const syncRes = await syncOfficialPack(pack, rootDir, {
+      targetSide: 'server',
+      onProgress: (p) => {
+        if (p && p.total > 0 && (p.current - lastLoggedIndex >= 5 || p.current === p.total)) {
+          lastLoggedIndex = p.current;
+          event.reply('server-log', `${p.detail || `Синхронизация: ${p.current}/${p.total}`}\n`);
+        }
       }
-    }
-    event.reply('server-log', 'Синхронизация завершена!\n');
+    });
+    event.reply(
+      'server-log',
+      `Синхронизация завершена! Загружено: ${syncRes.downloaded}, обновлено: ${syncRes.updated}, сохранено локальных конфигов: ${syncRes.preserved}, удалено: ${syncRes.deleted}\n`
+    );
   }
 }
 

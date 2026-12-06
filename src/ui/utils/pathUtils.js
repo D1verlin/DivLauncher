@@ -1,21 +1,40 @@
 export const DEFAULT_BG = "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?q=80&w=1280";
 
+function encodeLocalPathForUrl(rawPath) {
+  const normalized = String(rawPath || '').replace(/\\/g, '/');
+  return normalized
+    .split('/')
+    .map((segment, idx) => {
+      // Preserve Windows drive letter (e.g. "C:") at start (or after leading slash)
+      if ((idx === 0 || idx === 1) && /^[a-zA-Z]:$/.test(segment)) {
+        return segment;
+      }
+      let decoded = segment;
+      try {
+        decoded = decodeURIComponent(segment);
+      } catch (_) {}
+      return encodeURIComponent(decoded).replace(/'/g, '%27');
+    })
+    .join('/');
+}
+
 export const getSafeBgUrl = (url) => {
   if (!url || typeof url !== 'string') return '';
-  if (url.startsWith('file://')) {
-    return url.replace(/^file:\/\//, 'local-file://');
-  }
+  const trimmed = url.trim();
+  if (!trimmed) return '';
   if (
-    url.startsWith('http://') ||
-    url.startsWith('https://') ||
-    url.startsWith('data:') ||
-    url.startsWith('assets/') ||
-    url.startsWith('local-file://')
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('assets/')
   ) {
-    return url;
+    return trimmed;
   }
-  const cleanPath = url.replace(/\\/g, '/');
-  return `local-file://${cleanPath}`;
+  if (trimmed.startsWith('file://') || trimmed.startsWith('local-file://')) {
+    const stripped = trimmed.replace(/^(?:local-file|file):\/\//i, '');
+    return `local-file://${encodeLocalPathForUrl(stripped)}`;
+  }
+  return `local-file://${encodeLocalPathForUrl(trimmed)}`;
 };
 
 export const toDisplayUrl = (url) => {

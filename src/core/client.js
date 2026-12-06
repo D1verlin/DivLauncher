@@ -5,9 +5,30 @@ const https = require('https');
 const axios = require('axios');
 const extract = require('extract-zip');
 const AdmZip = require('adm-zip');
+const archiver = require('archiver');
+const {
+  syncOfficialPack,
+  checkPackIntegrity,
+  repairPackIntegrity,
+  computeFileSha256,
+  normalizeRelPath,
+  safeResolvePath,
+  isBlockedPath,
+  inferDefaultPolicy,
+  inferDefaultSide
+} = require('./packSync');
+const {
+  PACK_MEDIA_PROPS,
+  shouldPruneDir,
+  shouldExcludeFile,
+  normalizeRelPath: filterNormalizeRelPath,
+  isRemoteOrInlineAsset,
+  resolveLocalAssetPath,
+  inferContentType
+} = require('./packFilter');
 
 require('dotenv').config({ path: path.join(__dirname, '../../.env') });
-const { S3Client } = require('@aws-sdk/client-s3');
+const { S3Client, HeadObjectCommand, ListObjectsV2Command, DeleteObjectsCommand } = require('@aws-sdk/client-s3');
 const { Upload } = require('@aws-sdk/lib-storage');
 
 function getR2Client() {
@@ -39,7 +60,7 @@ async function uploadToR2Direct(filePath, remoteKey, onProgress) {
       Bucket: bucketName,
       Key: remoteKey,
       Body: fileStream,
-      ContentType: remoteKey.endsWith('.zip') ? 'application/zip' : 'application/octet-stream'
+      ContentType: inferContentType(remoteKey || filePath)
     },
     queueSize: 4,
     partSize: 10 * 1024 * 1024,
@@ -61,6 +82,24 @@ async function uploadToR2Direct(filePath, remoteKey, onProgress) {
   return `https://mc.diverlin.ru/${remoteKey}`;
 }
 
+async function uploadBufferToR2Direct(buffer, remoteKey, contentType = 'application/json') {
+  const { s3, bucketName } = getR2Client();
+  const parallelUploads3 = new Upload({
+    client: s3,
+    params: {
+      Bucket: bucketName,
+      Key: remoteKey,
+      Body: buffer,
+      ContentType: contentType
+    },
+    queueSize: 1,
+    leavePartsOnError: false
+  });
+
+  await parallelUploads3.done();
+  return `https://mc.diverlin.ru/${remoteKey}`;
+}
+
 // Устанавливаем стандартный User-Agent браузера для обхода защиты Cloudflare от ботов
 axios.defaults.headers.common['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 // Отключаем проксирование для внутренних запросов лаунчера
@@ -68,13 +107,307 @@ axios.defaults.proxy = false;
 const { app, shell, dialog, Notification } = require('electron'); 
 const { execSync } = require('child_process');
 const { Worker } = require('worker_threads');
+const crypto = require('crypto');
+const { pipeline } = require('stream/promises');
 const { Client, Authenticator } = require('minecraft-launcher-core');
+
+// Patch minecraft-launcher-core Handler to prevent EMFILE (too many open files) on Windows:
+// 1. MCLC's getAssets() runs Promise.all() over all ~3900 assets at once, opening thousands of
+//    simultaneous fs.createWriteStream / fs.createReadStream descriptors.
+// 2. MCLC's checksum.file() does not attach an 'error' listener on its ReadStream, turning any
+//    stream EMFILE/EACCES error into an uncaught exception that crashes the Electron main process.
+(function patchMclcHandler() {
+  try {
+    const MclcHandler = require('minecraft-launcher-core/components/handler');
+    if (!MclcHandler || !MclcHandler.prototype || MclcHandler.prototype.__divEmfilePatched) return;
+    MclcHandler.prototype.__divEmfilePatched = true;
+
+    const createSemaphore = (maxConcurrent) => {
+      let active = 0;
+      const queue = [];
+      return async (fn) => {
+        if (active >= maxConcurrent) {
+          await new Promise((resolve) => queue.push(resolve));
+        }
+        active++;
+        try {
+          return await fn();
+        } finally {
+          active--;
+          const next = queue.shift();
+          if (next) next();
+        }
+      };
+    };
+
+    const withChecksumSlot = createSemaphore(16);
+    const withDownloadSlot = createSemaphore(8);
+
+    MclcHandler.prototype.checkSum = function safeCheckSum(hash, file) {
+      return withChecksumSlot(() => new Promise((resolve) => {
+        const sha1 = crypto.createHash('sha1');
+        const stream = fs.createReadStream(file);
+        let settled = false;
+        const finish = (result) => {
+          if (settled) return;
+          settled = true;
+          resolve(result);
+        };
+        stream.on('data', (chunk) => sha1.update(chunk));
+        stream.on('end', () => finish(hash === sha1.digest('hex')));
+        stream.on('error', (err) => {
+          stream.destroy();
+          if (this.client && typeof this.client.emit === 'function') {
+            this.client.emit('debug', `[MCLC]: Failed to check file hash due to ${err}`);
+          }
+          finish(false);
+        });
+      }));
+    };
+
+    const origDownloadAsync = MclcHandler.prototype.downloadAsync;
+    if (typeof origDownloadAsync === 'function') {
+      MclcHandler.prototype.downloadAsync = function boundedDownloadAsync(url, directory, name, retry, type) {
+        // Internal retries from origDownloadAsync pass retry=false while already holding a slot.
+        if (retry === false) {
+          return origDownloadAsync.call(this, url, directory, name, retry, type);
+        }
+        return withDownloadSlot(() => origDownloadAsync.call(this, url, directory, name, retry, type));
+      };
+    }
+  } catch (e) {
+    console.warn('[DivLauncher] Failed to patch MCLC Handler:', e.message);
+  }
+})();
 
 const { getBuildsDir, setBuildsDir, getDefaultBuildsDir, resolveClientPath, resolveServerPath } = require('./buildsConfig');
 
 const launcher = new Client();
 let gameProcess = null;
+let activeGamePackId = null;
+let activeGameClientDir = null;
 let currentLaunchLogFile = null;
+
+const SHA1_HASH_REGEX = /^[0-9a-f]{40}$/i;
+
+function formatBytesShort(bytes) {
+  const num = Number(bytes);
+  if (!Number.isFinite(num) || num <= 0) return '0 Б';
+  if (num >= 1024 * 1024) return `${(num / (1024 * 1024)).toFixed(1)} МБ`;
+  if (num >= 1024) return `${Math.round(num / 1024)} КБ`;
+  return `${Math.round(num)} Б`;
+}
+
+function createAssetHashResolver(gameRoot, preferredAssetId) {
+  const hashToPath = new Map();
+  const loadedFiles = new Set();
+  let lastScanAt = 0;
+
+  const loadIndexFile = (filePath) => {
+    if (loadedFiles.has(filePath)) return;
+    try {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.objects && typeof parsed.objects === 'object') {
+        for (const [assetPath, meta] of Object.entries(parsed.objects)) {
+          if (meta && typeof meta.hash === 'string') {
+            hashToPath.set(meta.hash.toLowerCase(), assetPath);
+          }
+        }
+        loadedFiles.add(filePath);
+      }
+    } catch (_) {
+      // Index file might still be writing; retry on a later lookup
+    }
+  };
+
+  const scanIndexes = () => {
+    const indexesDir = path.join(gameRoot, 'assets', 'indexes');
+    if (!fs.existsSync(indexesDir)) return;
+
+    if (preferredAssetId) {
+      const preferredPath = path.join(indexesDir, `${preferredAssetId}.json`);
+      if (fs.existsSync(preferredPath)) {
+        loadIndexFile(preferredPath);
+      }
+    }
+
+    try {
+      const entries = fs.readdirSync(indexesDir);
+      for (const entry of entries) {
+        if (entry.toLowerCase().endsWith('.json')) {
+          loadIndexFile(path.join(indexesDir, entry));
+        }
+      }
+    } catch (_) {}
+  };
+
+  return (hash) => {
+    if (typeof hash !== 'string') return null;
+    const key = hash.trim().toLowerCase();
+    if (!SHA1_HASH_REGEX.test(key)) return null;
+
+    let resolved = hashToPath.get(key);
+    if (resolved) return resolved;
+
+    const now = Date.now();
+    if (loadedFiles.size === 0 || now - lastScanAt >= 1000) {
+      lastScanAt = now;
+      scanIndexes();
+      resolved = hashToPath.get(key);
+    }
+    return resolved || null;
+  };
+}
+
+function formatAssetPathDetail(assetPath, assetsProgress) {
+  const normalized = String(assetPath || '').replace(/\\/g, '/');
+  const lower = normalized.toLowerCase();
+  const baseName = normalized.split('/').pop() || normalized;
+  const countSuffix = assetsProgress && assetsProgress.total > 0
+    ? ` (${assetsProgress.task} / ${assetsProgress.total})`
+    : '';
+
+  if (lower.includes('/sounds/') || lower.startsWith('sounds/') || lower.endsWith('.ogg')) {
+    return `Загрузка звуков игры: ${baseName}${countSuffix}`;
+  }
+  if (lower.includes('/lang/') || lower.startsWith('lang/')) {
+    return `Загрузка локализаций: ${baseName}${countSuffix}`;
+  }
+  if (lower.includes('/textures/') || lower.startsWith('textures/') || lower.includes('icons/')) {
+    return `Загрузка текстур: ${baseName}${countSuffix}`;
+  }
+  return `Ресурсы: ${baseName}${countSuffix}`;
+}
+
+function formatMclcProgressDetail(type, task, total) {
+  const safeTask = Number.isFinite(Number(task)) ? Number(task) : 0;
+  const safeTotal = Number.isFinite(Number(total)) ? Number(total) : 0;
+  const counter = safeTotal > 0 ? `${safeTask} / ${safeTotal}` : `${safeTask}`;
+
+  switch (type) {
+    case 'assets':
+      return `Ресурсы игры: ${counter}`;
+    case 'assets-copy':
+      return `Подготовка ресурсов: ${counter}`;
+    case 'classes':
+      return `Библиотеки Minecraft: ${counter}`;
+    case 'classes-custom':
+    case 'classes-maven-custom':
+      return `Библиотеки ядра: ${counter}`;
+    case 'natives':
+      return `Нативные библиотеки: ${counter}`;
+    default:
+      return `Загрузка файлов: ${counter}`;
+  }
+}
+
+function formatMclcDownloadStatusDetail(e, resolveAssetHash, latestProgressByType) {
+  const rawName = typeof e?.name === 'string' ? e.name.trim() : '';
+  const type = typeof e?.type === 'string' ? e.type : '';
+  const isSha1 = SHA1_HASH_REGEX.test(rawName);
+  const assetsProgress = latestProgressByType?.assets;
+
+  if (isSha1 || type === 'assets') {
+    const resolvedPath = isSha1 ? resolveAssetHash(rawName) : null;
+    if (resolvedPath) {
+      return formatAssetPathDetail(resolvedPath, assetsProgress);
+    }
+    if (assetsProgress && assetsProgress.total > 0) {
+      return `Загрузка ресурсов игры (${assetsProgress.task} / ${assetsProgress.total})`;
+    }
+    if (e && e.total > 0) {
+      return `Загрузка ресурсов игры (${formatBytesShort(e.current)} / ${formatBytesShort(e.total)})`;
+    }
+    return 'Загрузка ресурсов игры...';
+  }
+
+  if (type === 'asset-json') {
+    return 'Загрузка индекса ресурсов...';
+  }
+
+  if (type === 'version-jar') {
+    if (e && e.total > 0) {
+      return `Загрузка клиента Minecraft (${formatBytesShort(e.current)} / ${formatBytesShort(e.total)})`;
+    }
+    return 'Загрузка клиента Minecraft...';
+  }
+
+  const baseName = rawName ? path.basename(rawName) : '';
+  const safeName = baseName && !SHA1_HASH_REGEX.test(baseName) ? baseName : '';
+
+  if (type === 'natives') {
+    return safeName ? `Нативные библиотеки: ${safeName}` : 'Загрузка нативных библиотек...';
+  }
+
+  if (type === 'classes' || type === 'classes-custom' || type === 'classes-maven-custom') {
+    return safeName ? `Библиотека: ${safeName}` : 'Загрузка библиотек Minecraft...';
+  }
+
+  if (safeName) {
+    return `Загрузка: ${safeName}`;
+  }
+
+  return 'Загрузка ресурсов игры...';
+}
+
+function isPackRunning(pack) {
+  if (!gameProcess || gameProcess.killed) return false;
+  if (!pack) return true;
+  if (activeGamePackId && pack.id && activeGamePackId === pack.id) return true;
+  if (activeGameClientDir && pack.clientDir && activeGameClientDir === pack.clientDir) return true;
+  return false;
+}
+
+function splitJvmArgs(rawArgs) {
+  if (typeof rawArgs !== 'string' || !rawArgs.trim()) return [];
+  const result = [];
+  let current = '';
+  let quote = null;
+  for (let i = 0; i < rawArgs.length; i++) {
+    const ch = rawArgs[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        result.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current.length > 0) result.push(current);
+  return result;
+}
+
+function copyPreservingUserConfigs(srcDir, destDir, relPrefix = '') {
+  if (!fs.existsSync(srcDir)) return;
+  if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
+  const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    const lowerRel = relPosix.toLowerCase();
+
+    if (entry.isDirectory()) {
+      copyPreservingUserConfigs(srcPath, destPath, relPosix);
+    } else {
+      const isPreserved = lowerRel === 'options.txt' || lowerRel.startsWith('config/');
+      if (isPreserved && fs.existsSync(destPath)) {
+        continue;
+      }
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
 
 const AUTH_SERVER = process.env.AUTH_SERVER || 'https://mcauth.diverlin.ru';
 
@@ -145,19 +478,156 @@ function uploadFileNative(targetUrl, webToken, boundary, payload) {
   });
 }
 
-async function downloadFile(url, destPath, onProgress) {
+function isAbortError(err) {
+  if (!err) return false;
+  return (
+    err.name === 'AbortError' ||
+    err.name === 'CanceledError' ||
+    err.code === 'ERR_CANCELED' ||
+    err.message === 'ABORTED' ||
+    err.message === 'canceled'
+  );
+}
+
+function computeFileHash(filePath, algorithm = 'sha512') {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash(algorithm);
+    const stream = fs.createReadStream(filePath);
+    let settled = false;
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(hash.digest('hex'));
+    });
+    stream.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      stream.destroy();
+      reject(err);
+    });
+  });
+}
+
+async function runWithConcurrency(items, concurrency, workerFn, signal = null) {
+  if (!items || !items.length) return [];
+  const limit = Math.max(1, Math.min(concurrency || 4, items.length));
+  const results = new Array(items.length);
+  let nextIndex = 0;
+
+  async function worker() {
+    while (true) {
+      if (signal && signal.aborted) {
+        const abortErr = new Error('ABORTED');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      const currentIndex = nextIndex++;
+      if (currentIndex >= items.length) break;
+      results[currentIndex] = await workerFn(items[currentIndex], currentIndex);
+    }
+  }
+
+  const workers = [];
+  for (let i = 0; i < limit; i++) {
+    workers.push(worker());
+  }
+  await Promise.all(workers);
+  return results;
+}
+
+async function unlinkWithRetry(filePath, attempts = 6, delayMs = 250) {
+  if (!filePath) return;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      if (fs.existsSync(filePath)) {
+        await fs.promises.unlink(filePath);
+      }
+      return;
+    } catch (err) {
+      if (err.code === 'ENOENT') return;
+      if (i < attempts - 1) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+  }
+}
+
+async function copyDirFilteredAsync(srcDir, destDir, { signal = null, filterOptions = {}, onProgress = null } = {}) {
+  const filesToCopy = [];
+
+  function collect(currentDir, relPrefix) {
+    if (signal && signal.aborted) {
+      const abortErr = new Error('ABORTED');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    if (!fs.existsSync(currentDir)) return;
+    const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (shouldPruneDir(relPosix, filterOptions)) continue;
+        collect(fullPath, relPosix);
+      } else if (entry.isFile()) {
+        if (shouldExcludeFile(relPosix, filterOptions)) continue;
+        filesToCopy.push({ srcPath: fullPath, relPath: relPosix });
+      }
+    }
+  }
+
+  collect(srcDir, '');
+
+  const total = filesToCopy.length;
+  for (let i = 0; i < total; i++) {
+    if (signal && signal.aborted) {
+      const abortErr = new Error('ABORTED');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    const { srcPath, relPath } = filesToCopy[i];
+    let targetPath;
+    try {
+      targetPath = safeResolvePath(destDir, relPath);
+    } catch {
+      continue;
+    }
+    await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
+    await fs.promises.copyFile(srcPath, targetPath);
+    if (onProgress && (i % 15 === 0 || i === total - 1)) {
+      onProgress(i + 1, total, relPath);
+    }
+  }
+  return total;
+}
+
+async function downloadFile(url, destPath, onProgress, signal = null) {
   sysLog(`Starting download (axios): ${url} -> ${destPath}`);
-  const writer = fs.createWriteStream(destPath);
-  
+  if (signal && signal.aborted) {
+    const abortErr = new Error('ABORTED');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+  let response = null;
+  let writer = null;
+  const onAbort = () => {
+    try { if (response && response.data) response.data.destroy(new Error('ABORTED')); } catch {}
+    try { if (writer) writer.destroy(new Error('ABORTED')); } catch {}
+  };
+  if (signal) {
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
   try {
-    const response = await axios({
+    response = await axios({
       method: 'GET',
       url: url,
       responseType: 'stream',
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
       },
-      timeout: 45000
+      timeout: 45000,
+      signal: signal || undefined
     });
 
     const totalBytes = parseInt(response.headers['content-length'], 10);
@@ -170,26 +640,19 @@ async function downloadFile(url, destPath, onProgress) {
       }
     });
 
-    response.data.pipe(writer);
-
-    await new Promise((resolve, reject) => {
-      writer.on('finish', () => {
-        writer.close();
-        sysLog(`Successfully downloaded: ${url} -> ${destPath}`);
-        resolve();
-      });
-      writer.on('error', (err) => {
-        writer.close();
-        fs.unlink(destPath, () => reject(err));
-      });
-    });
+    writer = fs.createWriteStream(destPath);
+    await pipeline(response.data, writer);
+    sysLog(`Successfully downloaded: ${url} -> ${destPath}`);
   } catch (err) {
-    writer.close();
     if (fs.existsSync(destPath)) {
       try { fs.unlinkSync(destPath); } catch {}
     }
     sysLog(`Download error for ${url}: ${err.message}`);
     throw err;
+  } finally {
+    if (signal) {
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 }
 
@@ -611,18 +1074,23 @@ function getCurseCdnUrls(fileId, fileName) {
   ];
 }
 
-async function fetchCurseFilesBatch(fileIds) {
+async function fetchCurseFilesBatch(fileIds, signal = null) {
   if (!fileIds || fileIds.length === 0) return new Map();
   const resultsMap = new Map();
   const chunkSize = 50;
 
   for (let i = 0; i < fileIds.length; i += chunkSize) {
+    if (signal && signal.aborted) {
+      const abortErr = new Error('ABORTED');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     const chunk = fileIds.slice(i, i + chunkSize);
     try {
       const res = await axios.post(
         `${getCurseBaseUrl()}/mods/files`,
         { fileIds: chunk },
-        { headers: getCurseHeaders(), timeout: 20000 }
+        { headers: getCurseHeaders(), timeout: 20000, signal: signal || undefined }
       );
       if (res.data && Array.isArray(res.data.data)) {
         for (const fileData of res.data.data) {
@@ -632,17 +1100,24 @@ async function fetchCurseFilesBatch(fileIds) {
         }
       }
     } catch (err) {
+      if ((signal && signal.aborted) || isAbortError(err)) throw err;
       sysLog(`[fetchCurseFilesBatch] Batch POST failed: ${err.message}. Retrying files individually...`);
       for (const singleId of chunk) {
+        if (signal && signal.aborted) {
+          const abortErr = new Error('ABORTED');
+          abortErr.name = 'AbortError';
+          throw abortErr;
+        }
         try {
           const res = await axios.get(
             `${getCurseBaseUrl()}/mods/files/${singleId}`,
-            { headers: getCurseHeaders(), timeout: 10000 }
+            { headers: getCurseHeaders(), timeout: 10000, signal: signal || undefined }
           );
           if (res.data && res.data.data) {
             resultsMap.set(singleId, res.data.data);
           }
         } catch (singleErr) {
+          if ((signal && signal.aborted) || isAbortError(singleErr)) throw singleErr;
           sysLog(`[fetchCurseFilesBatch] Single file ${singleId} lookup failed: ${singleErr.message}`);
         }
       }
@@ -651,25 +1126,37 @@ async function fetchCurseFilesBatch(fileIds) {
   return resultsMap;
 }
 
-async function resolveCurseDownloadUrl(projectId, fileId, fileData) {
+async function resolveCurseDownloadUrl(projectId, fileId, fileData, signal = null) {
   if (fileData && fileData.downloadUrl) {
     return fileData.downloadUrl;
   }
   if (projectId && fileId) {
+    if (signal && signal.aborted) {
+      const abortErr = new Error('ABORTED');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     try {
       const res = await axios.get(
         `${getCurseBaseUrl()}/mods/${projectId}/files/${fileId}/download-url`,
-        { headers: getCurseHeaders(), timeout: 8000 }
+        { headers: getCurseHeaders(), timeout: 8000, signal: signal || undefined }
       );
       if (res.data && res.data.data) {
         return res.data.data;
       }
-    } catch (e) {}
+    } catch (e) {
+      if ((signal && signal.aborted) || isAbortError(e)) throw e;
+    }
   }
   return null;
 }
 
-async function downloadCurseModFile(fileData, projectId, fileId, modsFolder) {
+async function downloadCurseModFile(fileData, projectId, fileId, modsFolder, signal = null) {
+  if (signal && signal.aborted) {
+    const abortErr = new Error('ABORTED');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
   let fileName = fileData?.fileName;
   if (!fileName) {
     fileName = `mod-${fileId}.jar`;
@@ -685,7 +1172,7 @@ async function downloadCurseModFile(fileData, projectId, fileId, modsFolder) {
     candidateUrls.push(fileData.downloadUrl);
   }
 
-  const resolvedApiUrl = await resolveCurseDownloadUrl(projectId, fileId, fileData);
+  const resolvedApiUrl = await resolveCurseDownloadUrl(projectId, fileId, fileData, signal);
   if (resolvedApiUrl && !candidateUrls.includes(resolvedApiUrl)) {
     candidateUrls.push(resolvedApiUrl);
   }
@@ -705,17 +1192,23 @@ async function downloadCurseModFile(fileData, projectId, fileId, modsFolder) {
 
   let lastError = null;
   for (const url of candidateUrls) {
+    if (signal && signal.aborted) {
+      const abortErr = new Error('ABORTED');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     try {
-      await downloadFile(url, destPath);
+      await downloadFile(url, destPath, null, signal);
       if (fs.existsSync(destPath) && fs.statSync(destPath).size > 500) {
         return fileName;
       }
     } catch (err) {
       lastError = err;
-      sysLog(`[downloadCurseModFile] Download failed from ${url}: ${err.message}. Trying next mirror...`);
       if (fs.existsSync(destPath)) {
         try { fs.unlinkSync(destPath); } catch (_) {}
       }
+      if ((signal && signal.aborted) || isAbortError(err)) throw err;
+      sysLog(`[downloadCurseModFile] Download failed from ${url}: ${err.message}. Trying next mirror...`);
     }
   }
 
@@ -825,13 +1318,9 @@ async function syncModpack(event, rootDir, pack) {
         await extract(zipPath, { dir: tempExtractDir });
 
         const modsPath = path.join(rootDir, 'mods');
-        const configPath = path.join(rootDir, 'config');
-        sysLog(`Clearing mods/ and config/ folders before extraction...`);
+        sysLog(`Clearing mods/ folder before extraction (preserving existing config/ and options.txt)...`);
         if (fs.existsSync(modsPath)) {
           try { fs.rmSync(modsPath, { recursive: true, force: true }); } catch (e) { sysLog(`Error clearing mods: ${e.message}`); }
-        }
-        if (fs.existsSync(configPath)) {
-          try { fs.rmSync(configPath, { recursive: true, force: true }); } catch (e) { sysLog(`Error clearing config: ${e.message}`); }
         }
 
         const manifestPath = findManifestFile(tempExtractDir);
@@ -851,9 +1340,9 @@ async function syncModpack(event, rootDir, pack) {
 
           const overridesPath = path.join(manifestDir, manifest.overrides || 'overrides');
           if (fs.existsSync(overridesPath)) {
-            fs.cpSync(overridesPath, rootDir, { recursive: true, force: true });
+            copyPreservingUserConfigs(overridesPath, rootDir);
           }
-          fs.cpSync(tempExtractDir, rootDir, { recursive: true, force: true });
+          copyPreservingUserConfigs(tempExtractDir, rootDir);
 
           const manifestFiles = manifest.files || [];
           if (manifestFiles.length > 0) {
@@ -888,11 +1377,11 @@ async function syncModpack(event, rootDir, pack) {
           }
           /* old_extract_sync */
           if (fs.existsSync(overridesPath)) {
-            fs.cpSync(overridesPath, rootDir, { recursive: true, force: true });
+            copyPreservingUserConfigs(overridesPath, rootDir);
           }
-          fs.cpSync(tempExtractDir, rootDir, { recursive: true, force: true });
+          copyPreservingUserConfigs(tempExtractDir, rootDir);
         } else {
-          fs.cpSync(tempExtractDir, rootDir, { recursive: true, force: true });
+          copyPreservingUserConfigs(tempExtractDir, rootDir);
         }
 
         fs.writeFileSync(versionFile, targetVersion);
@@ -902,54 +1391,20 @@ async function syncModpack(event, rootDir, pack) {
     }
   }
 
-  if (pack.modsJsonUrl) {
-    const modsDir = path.join(rootDir, 'mods');
-    if (!fs.existsSync(modsDir)) fs.mkdirSync(modsDir, { recursive: true });
-
-    event.reply('launch-progress', { stage: 'download_mods', percent: 0, detail: 'Проверка целостности модов...' });
-    sysLog(`Fetching mods list from: ${pack.modsJsonUrl}`);
-    let modsUrls = [];
-    try {
-      const res = await axios.get(`${pack.modsJsonUrl}?t=${Date.now()}`, { timeout: 30000 });
-      modsUrls = res.data;
-    } catch (e) {
-      sysLog(`Failed to fetch mods.json: ${e.message}`);
-      throw new Error(`Не удалось получить список модов: ${e.message}`);
-    }
-
-    const expectedModsMap = new Map();
-    for (const url of modsUrls) expectedModsMap.set(decodeURIComponent(url.split('/').pop()), url);
-    
-    const expectedFilenames = Array.from(expectedModsMap.keys());
-    const localFiles = fs.readdirSync(modsDir).filter(f => f.endsWith('.jar'));
-
-    for (const file of localFiles) {
-      if (!expectedFilenames.includes(file)) {
-        sysLog(`Removing unexpected local mod: ${file}`);
-        // Логируем только в sysLog, на UI не отправляем
-        try { fs.unlinkSync(path.join(modsDir, file)); } catch(e){}
+  if (pack.filesManifestUrl || pack.modsJsonUrl) {
+    event.reply('launch-progress', { stage: 'download_mods', percent: 0, detail: 'Проверка файлов сборки...' });
+    sysLog(`Syncing official pack via packSync (filesManifestUrl=${pack.filesManifestUrl || 'none'}, modsJsonUrl=${pack.modsJsonUrl || 'none'})`);
+    const syncRes = await syncOfficialPack(pack, rootDir, {
+      targetSide: 'client',
+      onProgress: (p) => {
+        event.reply('launch-progress', {
+          stage: 'download_mods',
+          percent: typeof p.percent === 'number' ? p.percent : 0,
+          detail: p.detail || 'Синхронизация файлов сборки...'
+        });
       }
-    }
-
-    const missingFilenames = expectedFilenames.filter(mod => !localFiles.includes(mod));
-    if (missingFilenames.length > 0) {
-      sysLog(`Found ${missingFilenames.length} missing mods to download.`);
-      for (let i = 0; i < missingFilenames.length; i++) {
-        const filename = missingFilenames[i];
-        const pct = Math.round(((i + 1) / missingFilenames.length) * 100);
-        event.reply('launch-progress', { stage: 'download_mods', percent: pct, detail: `Мод ${i + 1}/${missingFilenames.length}: ${filename}` });
-        sysLog(`Downloading mod: ${filename} (${i + 1}/${missingFilenames.length})`);
-        try {
-          const modUrl = expectedModsMap.get(filename);
-          sysLog(`Downloading mod: ${filename} from ${modUrl}`);
-          const res = await axios.get(modUrl, { responseType: 'arraybuffer', timeout: 30000 });
-          fs.writeFileSync(path.join(modsDir, filename), res.data);
-        } catch (e) {
-          sysLog(`Failed to download mod ${filename}: ${e.message}`);
-          throw new Error(`Сбой сети при скачивании ${filename}: ${e.message}`);
-        }
-      }
-    }
+    });
+    sysLog(`packSync completed: ${JSON.stringify(syncRes)}`);
   }
 }
 
@@ -1085,6 +1540,21 @@ module.exports = function(ipcMain) {
       title: 'Выберите папку для сборок',
       properties: ['openDirectory', 'createDirectory']
     });
+    if (!canceled && filePaths.length > 0) {
+      return filePaths[0];
+    }
+    return null;
+  });
+
+  ipcMain.handle('select-file', async (_event, filters) => {
+    const dialogOpts = {
+      title: 'Выберите файл',
+      properties: ['openFile']
+    };
+    if (Array.isArray(filters) && filters.length > 0) {
+      dialogOpts.filters = filters;
+    }
+    const { canceled, filePaths } = await dialog.showOpenDialog(dialogOpts);
     if (!canceled && filePaths.length > 0) {
       return filePaths[0];
     }
@@ -1228,10 +1698,18 @@ module.exports = function(ipcMain) {
         customArgs.push(`-javaagent:${authlibPath}=${AUTH_SERVER}/api/yggdrasil`);
       }
       customArgs.push('-Dhttp.agent=Mozilla/5.0');
+      if (options.jvmArgs && typeof options.jvmArgs === 'string' && options.jvmArgs.trim()) {
+        const extraJvmArgs = splitJvmArgs(options.jvmArgs);
+        if (extraJvmArgs.length > 0) {
+          sysLog(`Appending custom JVM args: ${JSON.stringify(extraJvmArgs)}`);
+          customArgs.push(...extraJvmArgs);
+        }
+      }
 
+      const resolvedMinRam = (options.minRam && String(options.minRam).trim()) ? String(options.minRam).trim() : "2G";
       let opts = {
-        clientPackage: null, authorization: auth, root: gameRoot, 
-        memory: { max: options.ram, min: "2G" }, javaPath: activeJavaPath, overrides: { detached: false },
+        clientPackage: null, authorization: auth, root: gameRoot,
+        memory: { max: options.ram, min: resolvedMinRam }, javaPath: activeJavaPath, overrides: { detached: false, maxSockets: 8 },
         customArgs: customArgs,
         window: {
           width: options.width || "1280",
@@ -1343,13 +1821,20 @@ module.exports = function(ipcMain) {
       }
 
       let overallAssetsPercent = 0;
+      const latestProgressByType = {};
+      const preferredAssetId = (opts.version && (opts.version.custom || opts.version.number)) || pack.mcVersion;
+      const resolveAssetHash = createAssetHashResolver(gameRoot, preferredAssetId);
 
       launcher.on('download-status', (e) => {
         sysLog(`[MCLC download-status] Name: ${e.name}, Progress: ${e.current}/${e.total}`);
-        event.reply('launch-progress', { stage: 'download_assets', percent: overallAssetsPercent, detail: e.name });
+        const detail = formatMclcDownloadStatusDetail(e, resolveAssetHash, latestProgressByType);
+        event.reply('launch-progress', { stage: 'download_assets', percent: overallAssetsPercent, detail });
       });
       launcher.on('progress', (e) => {
         sysLog(`[MCLC progress] Type: ${e.type}, Task: ${e.task}/${e.total}`);
+        if (e && e.type) {
+          latestProgressByType[e.type] = { task: e.task, total: e.total };
+        }
         const pct = e.total > 0 ? Math.round((e.task / e.total) * 100) : 0;
         
         let mappedPct = 0;
@@ -1357,7 +1842,7 @@ module.exports = function(ipcMain) {
           mappedPct = Math.round(pct * 0.3);
         } else if (e.type === 'classes') {
           mappedPct = 30 + Math.round(pct * 0.35);
-        } else if (e.type === 'assets') {
+        } else if (e.type === 'assets' || e.type === 'assets-copy') {
           mappedPct = 65 + Math.round(pct * 0.3);
         } else if (e.type === 'natives') {
           mappedPct = 95 + Math.round(pct * 0.05);
@@ -1369,10 +1854,14 @@ module.exports = function(ipcMain) {
           overallAssetsPercent = mappedPct;
         }
 
-        event.reply('launch-progress', { stage: 'download_assets', percent: overallAssetsPercent, detail: `${e.type} ${e.task}/${e.total}` });
+        const detail = formatMclcProgressDetail(e.type, e.task, e.total);
+        event.reply('launch-progress', { stage: 'download_assets', percent: overallAssetsPercent, detail });
       });
       launcher.on('close', () => {
         sysLog(`[MCLC close] Game process closed.`);
+        gameProcess = null;
+        activeGamePackId = null;
+        activeGameClientDir = null;
         event.reply('launch-closed');
       });
       
@@ -1390,33 +1879,39 @@ module.exports = function(ipcMain) {
         const cslDir = path.join(gameRoot, 'CustomSkinLoader');
         if (!fs.existsSync(cslDir)) fs.mkdirSync(cslDir, { recursive: true });
         const cslConfigPath = path.join(cslDir, 'CustomSkinLoader.json');
-        
+        const cleanAuthServer = AUTH_SERVER.replace(/\/$/, '');
+
+        const localSkinsEntry = {
+          name: "LocalSkins",
+          type: "Legacy",
+          skin: "resourcepacks/skins/{USERNAME}.png",
+          cape: "resourcepacks/skins/{USERNAME}_cape.png",
+          model: "auto"
+        };
+        const divYggdrasilEntry = {
+          name: "DivLauncher",
+          type: "Yggdrasil",
+          apiRoot: `${cleanAuthServer}/api/yggdrasil/`
+        };
+        const divLegacyEntry = {
+          name: "DivLauncherLegacy",
+          type: "Legacy",
+          skin: `${cleanAuthServer}/api/skins/{USERNAME}.png`,
+          cape: `${cleanAuthServer}/api/capes/{USERNAME}.png`,
+          model: "auto"
+        };
+        const mojangEntry = {
+          name: "Mojang",
+          type: "MojangAPI"
+        };
+
         const cslConfig = {
           version: "14.12",
           enable: true,
-          loadlist: [
-            {
-              name: "LocalSkins",
-              type: "Legacy",
-              skin: "resourcepacks/skins/{USERNAME}.png",
-              cape: "resourcepacks/skins/{USERNAME}_cape.png"
-            },
-            {
-              name: "DivLauncherLegacy",
-              type: "Legacy",
-              skin: `${AUTH_SERVER.replace(/\/$/, '')}/api/skins/{USERNAME}.png`,
-              cape: `${AUTH_SERVER.replace(/\/$/, '')}/api/capes/{USERNAME}.png`
-            },
-            {
-              name: "DivLauncher",
-              type: "Yggdrasil",
-              apiRoot: `${AUTH_SERVER}/api/yggdrasil/`
-            },
-            {
-              name: "Mojang",
-              type: "MojangAPI"
-            }
-          ]
+          cacheExpiry: 30,
+          loadlist: isOffline
+            ? [localSkinsEntry, divYggdrasilEntry, divLegacyEntry, mojangEntry]
+            : [divYggdrasilEntry, divLegacyEntry, localSkinsEntry, mojangEntry]
         };
         fs.writeFileSync(cslConfigPath, JSON.stringify(cslConfig, null, 2));
         sysLog(`Configured CustomSkinLoader configuration successfully.`);
@@ -1434,6 +1929,8 @@ module.exports = function(ipcMain) {
       }
 
       gameProcess = await launcher.launch(opts);
+      activeGamePackId = pack.id || null;
+      activeGameClientDir = pack.clientDir || null;
       sysLog(`Minecraft launch command completed (process spawned).`);
       event.reply('launch-progress', { stage: 'launch', percent: 100, detail: 'Запуск Minecraft...' });
     } catch (error) {
@@ -1447,6 +1944,8 @@ module.exports = function(ipcMain) {
         sysLog(`kill-game event received. Killing Minecraft process...`);
         gameProcess.kill('SIGKILL');
         gameProcess = null;
+        activeGamePackId = null;
+        activeGameClientDir = null;
       } catch (e) {
         sysLog(`Error during killing game process: ${e.message}`);
       }
@@ -2783,6 +3282,98 @@ module.exports = function(ipcMain) {
 
   const getCustomPacksFile = () => path.join(app.getPath('userData'), 'custom_modpacks.json');
 
+  const toLocalFileUrl = (absPath) => `local-file://${String(absPath).replace(/\\/g, '/')}`;
+
+  // Prepares a portable copy of pack metadata + extraFiles for export-worker.js,
+  // ensuring all local UI media assets (even if outside clientPath) are bundled into assets/ inside the ZIP.
+  const prepareExportPackMedia = (packToExport, clientPath) => {
+    const exportedPack = { ...packToExport };
+    const extraFiles = [];
+    const claimedByLowerName = new Map();
+
+    for (const prop of PACK_MEDIA_PROPS) {
+      const rawVal = exportedPack[prop];
+      if (!rawVal || typeof rawVal !== 'string' || !rawVal.trim()) continue;
+      if (isRemoteOrInlineAsset(rawVal)) continue;
+
+      const resolvedAbs = resolveLocalAssetPath(rawVal, clientPath);
+      if (!resolvedAbs) {
+        sysLog(`[export-media] Local asset for "${prop}" not found: ${rawVal}`);
+        continue;
+      }
+
+      const baseName = path.basename(resolvedAbs);
+      let destFileName = baseName;
+      const lowerBase = baseName.toLowerCase();
+      if (claimedByLowerName.has(lowerBase) && claimedByLowerName.get(lowerBase) !== path.resolve(resolvedAbs)) {
+        destFileName = `${prop}_${baseName}`;
+        let counter = 1;
+        while (
+          claimedByLowerName.has(destFileName.toLowerCase()) &&
+          claimedByLowerName.get(destFileName.toLowerCase()) !== path.resolve(resolvedAbs)
+        ) {
+          destFileName = `${prop}_${counter}_${baseName}`;
+          counter++;
+        }
+      }
+
+      claimedByLowerName.set(destFileName.toLowerCase(), path.resolve(resolvedAbs));
+      extraFiles.push({
+        fullPath: resolvedAbs,
+        relPath: `assets/${destFileName}`
+      });
+      // Use local-file://assets/<file> so both current and legacy importers resolve it cleanly
+      exportedPack[prop] = `local-file://assets/${destFileName}`;
+      sysLog(`[export-media] Bundled "${prop}" -> assets/${destFileName} (from ${resolvedAbs})`);
+    }
+
+    return { exportedPack, extraFiles };
+  };
+
+  // Rewrites local UI media asset paths on an imported/saved pack to point to <clientRoot>/assets/<file>,
+  // copying the file into <clientRoot>/assets/ if it was found in a subfolder or external path.
+  const rewritePackLocalAssets = (packObj, clientRoot, extraSearchDirs = [], { clearMissing = false } = {}) => {
+    if (!packObj || !clientRoot) return;
+    const assetsDir = path.join(clientRoot, 'assets');
+    const claimedByLowerName = new Map();
+
+    for (const prop of PACK_MEDIA_PROPS) {
+      const val = packObj[prop];
+      if (!val || typeof val !== 'string' || !val.trim()) continue;
+      if (isRemoteOrInlineAsset(val)) continue;
+
+      const foundPath = resolveLocalAssetPath(val, clientRoot, extraSearchDirs);
+      if (foundPath) {
+        if (!fs.existsSync(assetsDir)) {
+          fs.mkdirSync(assetsDir, { recursive: true });
+        }
+        const baseName = path.basename(foundPath);
+        let destFileName = baseName;
+        const lowerBase = baseName.toLowerCase();
+        if (claimedByLowerName.has(lowerBase) && claimedByLowerName.get(lowerBase) !== path.resolve(foundPath)) {
+          destFileName = `${prop}_${baseName}`;
+        }
+        const destPath = path.join(assetsDir, destFileName);
+        if (path.resolve(foundPath) !== path.resolve(destPath)) {
+          try {
+            fs.copyFileSync(foundPath, destPath);
+          } catch (copyErr) {
+            sysLog(`[rewritePackLocalAssets] Failed to copy ${foundPath} -> ${destPath}: ${copyErr.message}`);
+          }
+        }
+        claimedByLowerName.set(destFileName.toLowerCase(), path.resolve(destPath));
+        if (fs.existsSync(destPath)) {
+          packObj[prop] = toLocalFileUrl(destPath);
+        } else {
+          packObj[prop] = toLocalFileUrl(foundPath);
+        }
+      } else if (clearMissing) {
+        sysLog(`[rewritePackLocalAssets] Missing local asset for "${prop}": ${val}`);
+        packObj[prop] = prop === 'icon' ? 'fa-solid fa-cube' : '';
+      }
+    }
+  };
+
   ipcMain.handle('get-custom-packs', async () => {
     try {
       const file = getCustomPacksFile();
@@ -2795,28 +3386,18 @@ module.exports = function(ipcMain) {
       packs.forEach(pack => {
         if (!pack || !pack.clientDir) return;
         const clientPath = resolveClientPath(pack.clientDir);
-        const assetsPath = path.join(clientPath, 'assets');
 
-        ['bgImage', 'bgVideo', 'icon', 'logo'].forEach(urlProp => {
-          if (pack[urlProp]) {
-            const val = pack[urlProp];
-            if (val.startsWith('http://') || val.startsWith('https://') || val.startsWith('data:') || val.startsWith('fa-')) {
-              return;
-            }
-            const fileName = path.basename(val.replace('local-file://', ''));
-            const localAssetPath = path.join(assetsPath, fileName);
-            if (fs.existsSync(localAssetPath)) {
-              const safeUrl = `local-file://${localAssetPath.replace(/\\/g, '/')}`;
-              if (pack[urlProp] !== safeUrl) {
-                pack[urlProp] = safeUrl;
-                modified = true;
-              }
-            } else if (!val.startsWith('local-file://')) {
-              let clean = val.replace(/\\/g, '/');
-              if (fs.existsSync(clean)) {
-                pack[urlProp] = `local-file://${clean}`;
-                modified = true;
-              }
+        PACK_MEDIA_PROPS.forEach(urlProp => {
+          const val = pack[urlProp];
+          if (!val || typeof val !== 'string' || !val.trim()) return;
+          if (isRemoteOrInlineAsset(val)) return;
+
+          const resolved = resolveLocalAssetPath(val, clientPath);
+          if (resolved) {
+            const safeUrl = toLocalFileUrl(resolved);
+            if (pack[urlProp] !== safeUrl) {
+              pack[urlProp] = safeUrl;
+              modified = true;
             }
           }
         });
@@ -2842,41 +3423,7 @@ module.exports = function(ipcMain) {
         fs.mkdirSync(assetsPath, { recursive: true });
       }
 
-      const processAsset = (urlProp) => {
-        if (!pack[urlProp]) return;
-        let val = pack[urlProp];
-        if (val.startsWith('http://') || val.startsWith('https://') || val.startsWith('data:') || val.startsWith('fa-')) {
-          return;
-        }
-        let raw = val.replace(/^local-file:\/\//, '');
-        let sourcePath = raw;
-        try { sourcePath = decodeURI(raw); } catch (_) {}
-        if (sourcePath.startsWith('/') && sourcePath.includes(':')) {
-          sourcePath = sourcePath.substring(1);
-        }
-        sourcePath = sourcePath.replace(/\\/g, '/');
-        if (fs.existsSync(sourcePath)) {
-          const fileName = path.basename(sourcePath);
-          const destPath = path.join(assetsPath, fileName);
-          if (path.resolve(sourcePath) !== path.resolve(destPath)) {
-            fs.copyFileSync(sourcePath, destPath);
-          }
-          pack[urlProp] = `local-file://${destPath.replace(/\\/g, '/')}`;
-        } else {
-          const fileName = path.basename(sourcePath);
-          const destPath = path.join(assetsPath, fileName);
-          if (fs.existsSync(destPath)) {
-            pack[urlProp] = `local-file://${destPath.replace(/\\/g, '/')}`;
-          } else if (!val.startsWith('local-file://')) {
-            pack[urlProp] = `local-file://${sourcePath}`;
-          }
-        }
-      };
-
-      processAsset('bgImage');
-      processAsset('bgVideo');
-      processAsset('icon');
-      processAsset('logo');
+      rewritePackLocalAssets(pack, clientPath, [], { clearMissing: false });
 
       // 2. Вшиваем divpack.json
       const divpackJsonPath = path.join(clientPath, 'divpack.json');
@@ -2894,7 +3441,7 @@ module.exports = function(ipcMain) {
         packs.push(pack);
       }
       fs.writeFileSync(file, JSON.stringify(packs, null, 2));
-      return { success: true };
+      return { success: true, pack };
     } catch (err) {
       console.error('Error saving custom pack:', err);
       return { success: false, error: err.message };
@@ -2951,19 +3498,7 @@ module.exports = function(ipcMain) {
       }
 
       if (packData) {
-        const fixAsset = (urlProp) => {
-          if (packData[urlProp] && packData[urlProp].startsWith('local-file://')) {
-            const fileName = path.basename(packData[urlProp]);
-            const newPath = path.join(targetClientDir, 'assets', fileName);
-            if (fs.existsSync(newPath)) {
-              packData[urlProp] = `local-file://${newPath.replace(/\\/g, '/')}`;
-            }
-          }
-        };
-        fixAsset('bgImage');
-        fixAsset('bgVideo');
-        fixAsset('icon');
-        fixAsset('logo');
+        rewritePackLocalAssets(packData, targetClientDir, [], { clearMissing: true });
 
         fs.writeFileSync(path.join(targetClientDir, 'divpack.json'), JSON.stringify(packData, null, 2));
 
@@ -2990,12 +3525,30 @@ module.exports = function(ipcMain) {
     }
   });
 
-  ipcMain.handle('export-custom-pack', async (event, packId) => {
+  let activeExport = null;
+  let activeImport = null;
+  let activePromote = null;
+
+  function resolvePackArg(packOrId) {
+    if (packOrId && typeof packOrId === 'object' && packOrId.clientDir) {
+      return packOrId;
+    }
+    const id = typeof packOrId === 'string' ? packOrId : (packOrId && packOrId.id);
+    if (!id) return null;
     try {
       const file = getCustomPacksFile();
-      if (!fs.existsSync(file)) return { success: false, error: 'Сборки не найдены' };
-      const packs = JSON.parse(fs.readFileSync(file, 'utf8'));
-      const packToExport = packs.find(p => p.id === packId);
+      if (fs.existsSync(file)) {
+        const packs = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const found = packs.find(p => p.id === id);
+        if (found) return found;
+      }
+    } catch {}
+    return null;
+  }
+
+  ipcMain.handle('export-custom-pack', async (event, packId) => {
+    try {
+      const packToExport = resolvePackArg(packId);
       if (!packToExport) return { success: false, error: 'Сборка не найдена' };
 
       const { canceled, filePath } = await dialog.showSaveDialog({
@@ -3004,44 +3557,60 @@ module.exports = function(ipcMain) {
         filters: [{ name: 'DivLauncher Modpack', extensions: ['zip'] }]
       });
 
-      if (canceled || !filePath) return { success: false, error: 'Отменено' };
+      if (canceled || !filePath) return { success: false, canceled: true, error: 'Отменено' };
 
       const clientPath = resolveClientPath(packToExport.clientDir);
       if (!fs.existsSync(clientPath)) return { success: false, error: 'Директория клиента не найдена' };
 
-      // Ensure divpack.json is up to date in the directory
-      fs.writeFileSync(path.join(clientPath, 'divpack.json'), JSON.stringify(packToExport, null, 2));
+      const { exportedPack, extraFiles } = prepareExportPackMedia(packToExport, clientPath);
+      const divpackOverrideJson = JSON.stringify(exportedPack, null, 2);
 
       return new Promise((resolve) => {
+        let settled = false;
+        const finish = (res) => {
+          if (settled) return;
+          settled = true;
+          resolve(res);
+        };
         const workerPath = path.join(__dirname, 'export-worker.js');
         sysLog(`[IPC export-custom-pack] spawning worker thread for zipping. workerPath: ${workerPath}`);
-        
+
         const worker = new Worker(workerPath, {
-          workerData: { clientPath, filePath }
+          workerData: {
+            clientPath,
+            filePath,
+            isOfficial: !packToExport.isCustom,
+            options: {},
+            divpackOverrideJson,
+            extraFiles
+          }
         });
 
         worker.on('message', (msg) => {
-          if (msg.stage === 'archiving') {
+          if (msg.type === 'progress' || msg.stage === 'archiving') {
             event.sender.send('export-progress', msg);
+            return;
+          }
+          if (msg.type === 'canceled') {
+            unlinkWithRetry(filePath).finally(() => finish({ success: false, canceled: true, error: 'Отменено' }));
             return;
           }
           sysLog(`[IPC export-custom-pack] worker message: ${JSON.stringify(msg)}`);
           if (msg.success) {
-            resolve({ success: true, filePath });
+            finish({ success: true, filePath });
           } else {
-            resolve({ success: false, error: msg.error || 'Ошибка при архивации сборки' });
+            unlinkWithRetry(filePath).finally(() => finish({ success: false, error: msg.error || 'Ошибка при архивации сборки' }));
           }
         });
 
         worker.on('error', (err) => {
           sysLog(`[IPC export-custom-pack] worker error: ${err.message}`);
-          resolve({ success: false, error: err.message });
+          unlinkWithRetry(filePath).finally(() => finish({ success: false, error: err.message }));
         });
 
         worker.on('exit', (code) => {
           sysLog(`[IPC export-custom-pack] worker exited with code ${code}`);
-          // Resolve if message handler hasn't already resolved it (e.g. crash/forced exit)
-          resolve({ success: false, error: `Воркер завершился с ошибкой (код: ${code})` });
+          finish({ success: false, error: `Воркер завершился с ошибкой (код: ${code})` });
         });
       });
     } catch (err) {
@@ -3051,8 +3620,86 @@ module.exports = function(ipcMain) {
   });
 
   ipcMain.handle('import-pack-extended', async (event, type, customMetadata = {}) => {
+    if (activeImport) {
+      return { success: false, error: 'Импорт уже выполняется' };
+    }
     let tempDir = '';
     let failedMods = [];
+    const controller = new AbortController();
+    const signal = controller.signal;
+    let targetClientDir = '';
+    let createdTargetDir = false;
+
+    const emitImport = (payload) => {
+      const pct = typeof payload.percent === 'number' ? payload.percent : (typeof payload.progress === 'number' ? payload.progress : 0);
+      const txt = payload.text || payload.message || '';
+      try {
+        event.sender.send('import-progress', {
+          ...payload,
+          percent: pct,
+          progress: pct,
+          text: txt,
+          message: txt
+        });
+      } catch {}
+    };
+
+    const throwIfAborted = () => {
+      if (signal.aborted) {
+        const abortErr = new Error('ABORTED');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+    };
+
+    const extractWithCancel = async (zipPath, destDir) => {
+      throwIfAborted();
+      await extract(zipPath, {
+        dir: destDir,
+        onEntry: (entry) => {
+          throwIfAborted();
+          if (entry && entry.fileName) {
+            const cleaned = entry.fileName.replace(/\\/g, '/').replace(/\/+$/, '');
+            if (cleaned) {
+              safeResolvePath(destDir, cleaned);
+            }
+          }
+        }
+      });
+      throwIfAborted();
+    };
+
+    const ensureUniqueCustomPackIdentity = (baseId, baseClientDir) => {
+      let existingPacks = [];
+      try {
+        const file = getCustomPacksFile();
+        if (fs.existsSync(file)) {
+          existingPacks = JSON.parse(fs.readFileSync(file, 'utf8'));
+        }
+      } catch {}
+      let finalId = baseId;
+      let finalDir = baseClientDir;
+      const idTaken = existingPacks.some(p => p.id === finalId);
+      const dirTaken = existingPacks.some(p => p.clientDir === finalDir) || fs.existsSync(resolveClientPath(finalDir));
+      if (idTaken || dirTaken) {
+        const suffix = Date.now().toString().slice(-6);
+        finalId = `${baseId}-${suffix}`;
+        finalDir = `${baseClientDir}-${suffix}`;
+      }
+      return { packId: finalId, clientDir: finalDir };
+    };
+
+    const rewriteLocalAssets = (packObj, clientRoot, extraDirs = []) => {
+      rewritePackLocalAssets(packObj, clientRoot, extraDirs, { clearMissing: true });
+    };
+
+    const importFilterOpts = {
+      includeSaves: true,
+      includeScreenshots: true,
+      includeResourcepacks: true,
+      includeShaderpacks: true
+    };
+
     try {
       let filters = [];
       if (type === 'modrinth') {
@@ -3071,10 +3718,12 @@ module.exports = function(ipcMain) {
         filters: filters
       });
 
-      if (canceled || filePaths.length === 0) return { success: false, error: 'Отменено' };
+      if (canceled || filePaths.length === 0) return { success: false, canceled: true, error: 'Отменено' };
       const selectedPath = filePaths[0];
 
-      event.sender.send('import-progress', { stage: 'extracting', message: 'Подготовка к распаковке...', progress: 2 });
+      activeImport = { controller, tempDir: '', targetClientDir: '', createdTargetDir: false };
+
+      emitImport({ stage: 'extracting', text: 'Подготовка к распаковке...', percent: 2 });
 
       let packName = customMetadata.name || '';
       let mcVersion = '';
@@ -3082,64 +3731,160 @@ module.exports = function(ipcMain) {
       let loaderVersion = 'latest';
       let packId = 'custom_pack_' + Date.now();
       let clientDir = customMetadata.clientDir || `custom-packs/${packId}`;
-      let targetClientDir = resolveClientPath(clientDir);
+      targetClientDir = resolveClientPath(clientDir);
       let isImportedPackOfficial = false;
       let importedPackData = null;
+      let importSourceDir = null;
 
       tempDir = path.join(app.getPath('temp'), 'divlauncher-import-' + Date.now());
       fs.mkdirSync(tempDir, { recursive: true });
+      activeImport.tempDir = tempDir;
 
       if (type === 'divlauncher') {
+        let packData = null;
+        let sourceDir = null;
+
         if (selectedPath.endsWith('.json')) {
           const content = fs.readFileSync(selectedPath, 'utf8');
-          const packData = JSON.parse(content);
-          if (!packData.id || !packData.clientDir) throw new Error("Неверный формат divpack.json");
-          
-          importedPackData = packData;
-          isImportedPackOfficial = !packData.isCustom;
-
-          packId = packData.id;
-          clientDir = packData.clientDir;
-          targetClientDir = resolveClientPath(clientDir);
-          const sourceDir = path.dirname(selectedPath);
-          
-          if (targetClientDir !== sourceDir) {
-            fs.cpSync(sourceDir, targetClientDir, { recursive: true, force: true });
-          }
-          packName = packData.name;
-          mcVersion = packData.mcVersion;
-          loaderType = packData.loaderType;
-          loaderVersion = packData.loaderVersion;
+          packData = JSON.parse(content);
+          sourceDir = path.dirname(selectedPath);
+          importSourceDir = sourceDir;
         } else if (selectedPath.endsWith('.zip')) {
-          await extract(selectedPath, { dir: tempDir });
-          
-          const zip = new AdmZip(selectedPath);
-          const zipEntries = zip.getEntries();
-          const divpackEntry = zipEntries.find(e => e.entryName === 'divpack.json' || e.entryName.endsWith('/divpack.json'));
-          if (!divpackEntry) throw new Error("В архиве не найден файл divpack.json!");
-          
-          const content = zip.readAsText(divpackEntry);
-          const packData = JSON.parse(content);
-          if (!packData.id || !packData.clientDir) throw new Error("Неверный формат divpack.json");
-          
-          importedPackData = packData;
-          isImportedPackOfficial = !packData.isCustom;
+          await extractWithCancel(selectedPath, tempDir);
 
+          const findDivpackJson = (dir) => {
+            const direct = path.join(dir, 'divpack.json');
+            if (fs.existsSync(direct)) return direct;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              if (entry.isDirectory()) {
+                const nested = path.join(dir, entry.name, 'divpack.json');
+                if (fs.existsSync(nested)) return nested;
+              }
+            }
+            return null;
+          };
+
+          const extractedDivpackPath = findDivpackJson(tempDir);
+          if (!extractedDivpackPath) throw new Error('В архиве не найден файл divpack.json!');
+          packData = JSON.parse(fs.readFileSync(extractedDivpackPath, 'utf8'));
+          sourceDir = path.dirname(extractedDivpackPath);
+          importSourceDir = sourceDir;
+        }
+
+        if (!packData || !packData.id || !packData.clientDir) {
+          throw new Error('Неверный формат divpack.json');
+        }
+
+        importedPackData = { ...packData };
+        isImportedPackOfficial = !packData.isCustom;
+
+        if (!isImportedPackOfficial) {
+          const unique = ensureUniqueCustomPackIdentity(packData.id, packData.clientDir);
+          packId = unique.packId;
+          clientDir = unique.clientDir;
+        } else {
           packId = packData.id;
           clientDir = packData.clientDir;
-          targetClientDir = resolveClientPath(clientDir);
-          
-          const extractedDivpackPath = path.join(tempDir, divpackEntry.entryName);
-          const sourceDir = path.dirname(extractedDivpackPath);
-          
-          fs.cpSync(sourceDir, targetClientDir, { recursive: true, force: true });
-          packName = packData.name;
-          mcVersion = packData.mcVersion;
-          loaderType = packData.loaderType;
-          loaderVersion = packData.loaderVersion;
         }
+        targetClientDir = resolveClientPath(clientDir);
+        createdTargetDir = !fs.existsSync(targetClientDir);
+        activeImport.targetClientDir = targetClientDir;
+        activeImport.createdTargetDir = createdTargetDir;
+
+        if (path.resolve(targetClientDir) !== path.resolve(sourceDir)) {
+          fs.mkdirSync(targetClientDir, { recursive: true });
+          emitImport({ stage: 'copying_files', text: 'Копирование файлов сборки...', percent: 15 });
+          await copyDirFilteredAsync(sourceDir, targetClientDir, {
+            signal,
+            filterOptions: importFilterOpts,
+            onProgress: (cur, tot) => {
+              const hasRemote = Array.isArray(packData.remoteFiles) && packData.remoteFiles.length > 0;
+              const maxPct = hasRemote ? 35 : 90;
+              const pct = Math.round(15 + (cur / Math.max(1, tot)) * (maxPct - 15));
+              emitImport({
+                stage: 'copying_files',
+                text: `Копирование файлов (${cur}/${tot})...`,
+                percent: pct,
+                current: cur,
+                total: tot
+              });
+            }
+          });
+        }
+
+        // Download v2 remoteFiles (Modrinth links) if present
+        if (Array.isArray(packData.remoteFiles) && packData.remoteFiles.length > 0) {
+          const remoteFiles = packData.remoteFiles;
+          const totalRemote = remoteFiles.length;
+          let completedRemote = 0;
+
+          emitImport({
+            stage: 'downloading_mods',
+            text: `Загрузка модов по ссылкам (0/${totalRemote})...`,
+            percent: 38,
+            current: 0,
+            total: totalRemote
+          });
+
+          await runWithConcurrency(remoteFiles, 5, async (rf) => {
+            throwIfAborted();
+            if (!rf || !rf.path || !Array.isArray(rf.downloads) || !rf.downloads.length) return;
+            const destPath = safeResolvePath(targetClientDir, rf.path);
+            await fs.promises.mkdir(path.dirname(destPath), { recursive: true });
+            const expectedSha512 = rf.hashes?.sha512 ? String(rf.hashes.sha512).toLowerCase() : null;
+            const tmpDest = `${destPath}.${Date.now()}.tmp`;
+
+            let ok = false;
+            let lastErr = null;
+            for (const dlUrl of rf.downloads) {
+              throwIfAborted();
+              try {
+                await downloadFile(dlUrl, tmpDest, null, signal);
+                if (expectedSha512) {
+                  const actualSha512 = await computeFileHash(tmpDest, 'sha512');
+                  if (actualSha512 !== expectedSha512) {
+                    throw new Error(`SHA-512 mismatch for ${rf.path}`);
+                  }
+                }
+                try {
+                  await fs.promises.rename(tmpDest, destPath);
+                } catch {
+                  if (fs.existsSync(destPath)) await fs.promises.unlink(destPath);
+                  await fs.promises.rename(tmpDest, destPath);
+                }
+                ok = true;
+                break;
+              } catch (dlErr) {
+                lastErr = dlErr;
+                try { if (fs.existsSync(tmpDest)) fs.unlinkSync(tmpDest); } catch {}
+                if (signal.aborted || isAbortError(dlErr)) throw dlErr;
+              }
+            }
+            if (!ok) {
+              failedMods.push({
+                name: path.posix.basename(rf.path),
+                path: rf.path,
+                error: lastErr?.message || 'Ошибка загрузки файла'
+              });
+            }
+            completedRemote++;
+            const pct = Math.min(94, Math.round(38 + (completedRemote / totalRemote) * 56));
+            emitImport({
+              stage: 'downloading_mods',
+              text: `Загрузка модов (${completedRemote}/${totalRemote}): ${path.posix.basename(rf.path)}`,
+              percent: pct,
+              current: completedRemote,
+              total: totalRemote
+            });
+          }, signal);
+        }
+
+        packName = packData.name;
+        mcVersion = packData.mcVersion;
+        loaderType = packData.loaderType;
+        loaderVersion = packData.loaderVersion;
       } else if (type === 'curseforge') {
-        await extract(selectedPath, { dir: tempDir });
+        await extractWithCancel(selectedPath, tempDir);
         const manifestPath = path.join(tempDir, 'manifest.json');
         if (!fs.existsSync(manifestPath)) {
           throw new Error('Не найден manifest.json в архиве CurseForge.');
@@ -3148,7 +3893,7 @@ module.exports = function(ipcMain) {
         const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
         packName = manifest.name || 'CurseForge Pack';
         mcVersion = manifest.minecraft?.version || '1.20.1';
-        
+
         if (manifest.minecraft && manifest.minecraft.modLoaders && manifest.minecraft.modLoaders.length > 0) {
           const primaryLoader = manifest.minecraft.modLoaders.find(l => l.primary) || manifest.minecraft.modLoaders[0];
           const loaderId = primaryLoader.id;
@@ -3167,69 +3912,17 @@ module.exports = function(ipcMain) {
           }
         }
 
+        createdTargetDir = !fs.existsSync(targetClientDir);
+        activeImport.targetClientDir = targetClientDir;
+        activeImport.createdTargetDir = createdTargetDir;
         fs.mkdirSync(targetClientDir, { recursive: true });
 
         const overridesPath = path.join(tempDir, manifest.overrides || 'overrides');
         if (fs.existsSync(overridesPath)) {
-          event.sender.send('import-progress', { stage: 'copying_overrides', message: 'Копирование оверлей-файлов...', progress: 5 });
-          fs.cpSync(overridesPath, targetClientDir, { recursive: true, force: true });
+          emitImport({ stage: 'copying_overrides', text: 'Копирование оверлей-файлов...', percent: 5 });
+          await copyDirFilteredAsync(overridesPath, targetClientDir, { signal, filterOptions: importFilterOpts });
         }
 
-        /* old_curse_files_start
-        const totalFiles = files.length;
-        if (totalFiles > 0) {
-          const modsFolder = path.join(targetClientDir, 'mods');
-          if (!fs.existsSync(modsFolder)) {
-            fs.mkdirSync(modsFolder, { recursive: true });
-          }
-
-          let downloadedCount = 0;
-          const concurrency = 3;
-          for (let i = 0; i < files.length; i += concurrency) {
-            const chunk = files.slice(i, i + concurrency);
-            await Promise.all(chunk.map(async (file) => {
-              try {
-                const url = `${getCurseBaseUrl()}/mods/${file.projectID}/files/${file.fileID}`;
-                const res = await axios.get(url, { headers: getCurseHeaders(), timeout: 15000 });
-                const fileData = res.data.data;
-                let downloadUrl = fileData.downloadUrl;
-                const fileName = fileData.fileName;
-                
-                if (!downloadUrl && fileName) {
-                  const idStr = String(file.fileID);
-                  let mainDir = '';
-                  let subDir = '';
-                  if (idStr.length <= 4) {
-                    mainDir = '0';
-                    subDir = idStr;
-                  } else {
-                    mainDir = idStr.substring(0, idStr.length - 3);
-                    subDir = idStr.substring(idStr.length - 3);
-                  }
-                  downloadUrl = `https://edge.forgecdn.net/files/${mainDir}/${subDir}/${encodeURIComponent(fileName)}`;
-                }
-
-                if (downloadUrl && fileName) {
-                  const dest = path.join(modsFolder, fileName);
-                  await downloadFile(downloadUrl, dest);
-                }
-              } catch (err) {
-                console.error(`Ошибка при скачивании мода CurseForge ${file.projectID}: ${err.message}`);
-              } finally {
-                downloadedCount++;
-                const percentage = Math.min(95, Math.round(10 + (downloadedCount / totalFiles) * 85));
-                event.sender.send('import-progress', { 
-                  stage: 'downloading_mods', 
-                  message: `Загрузка модов (${downloadedCount}/${totalFiles})...`, 
-                  progress: percentage, 
-                  current: downloadedCount, 
-                  total: totalFiles 
-                });
-              }
-            }));
-          }
-        }
-*/
         const files = manifest.files || [];
         const totalFiles = files.length;
         failedMods = [];
@@ -3240,49 +3933,48 @@ module.exports = function(ipcMain) {
             fs.mkdirSync(modsFolder, { recursive: true });
           }
 
-          event.sender.send('import-progress', {
+          emitImport({
             stage: 'fetching_manifest',
-            message: `Запрос метаданных для ${totalFiles} модов CurseForge...`,
-            progress: 8
+            text: `Запрос метаданных для ${totalFiles} модов CurseForge...`,
+            percent: 8
           });
 
           const fileIds = files.map(f => f.fileID).filter(Boolean);
-          const filesMetaMap = await fetchCurseFilesBatch(fileIds);
+          const filesMetaMap = await fetchCurseFilesBatch(fileIds, signal);
+          throwIfAborted();
 
           let downloadedCount = 0;
-          const concurrency = 4;
-          for (let i = 0; i < files.length; i += concurrency) {
-            const chunk = files.slice(i, i + concurrency);
-            await Promise.all(chunk.map(async (file) => {
-              const fileData = filesMetaMap.get(file.fileID);
-              try {
-                const downloadedName = await downloadCurseModFile(fileData, file.projectID, file.fileID, modsFolder);
-                sysLog(`[import-pack-extended] Successfully downloaded: ${downloadedName}`);
-              } catch (err) {
-                sysLog(`[import-pack-extended] Error downloading mod ${file.projectID} / ${file.fileID}: ${err.message}`);
-                failedMods.push({
-                  projectId: file.projectID,
-                  fileId: file.fileID,
-                  name: fileData?.fileName || `mod-${file.fileID}`,
-                  error: err.message
-                });
-              } finally {
-                downloadedCount++;
-                const percentage = Math.min(94, Math.round(10 + (downloadedCount / totalFiles) * 84));
-                const currentName = fileData?.fileName || `файл ${downloadedCount}`;
-                event.sender.send('import-progress', { 
-                  stage: 'downloading_mods', 
-                  message: `Загрузка модов (${downloadedCount}/${totalFiles}): ${currentName}`, 
-                  progress: percentage, 
-                  current: downloadedCount, 
-                  total: totalFiles 
-                });
-              }
-            }));
-          }
+          await runWithConcurrency(files, 4, async (file) => {
+            throwIfAborted();
+            const fileData = filesMetaMap.get(file.fileID);
+            try {
+              const downloadedName = await downloadCurseModFile(fileData, file.projectID, file.fileID, modsFolder, signal);
+              sysLog(`[import-pack-extended] Successfully downloaded: ${downloadedName}`);
+            } catch (err) {
+              if (signal.aborted || isAbortError(err)) throw err;
+              sysLog(`[import-pack-extended] Error downloading mod ${file.projectID} / ${file.fileID}: ${err.message}`);
+              failedMods.push({
+                projectId: file.projectID,
+                fileId: file.fileID,
+                name: fileData?.fileName || `mod-${file.fileID}`,
+                error: err.message
+              });
+            } finally {
+              downloadedCount++;
+              const percentage = Math.min(94, Math.round(10 + (downloadedCount / totalFiles) * 84));
+              const currentName = fileData?.fileName || `файл ${downloadedCount}`;
+              emitImport({
+                stage: 'downloading_mods',
+                text: `Загрузка модов (${downloadedCount}/${totalFiles}): ${currentName}`,
+                percent: percentage,
+                current: downloadedCount,
+                total: totalFiles
+              });
+            }
+          }, signal);
         }
       } else if (type === 'modrinth') {
-        await extract(selectedPath, { dir: tempDir });
+        await extractWithCancel(selectedPath, tempDir);
         const indexPath = path.join(tempDir, 'modrinth.index.json');
         if (!fs.existsSync(indexPath)) {
           throw new Error('Не найден modrinth.index.json в архиве Modrinth.');
@@ -3291,7 +3983,7 @@ module.exports = function(ipcMain) {
         const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
         packName = index.name || 'Modrinth Pack';
         mcVersion = index.dependencies?.minecraft || '1.20.1';
-        
+
         if (index.dependencies) {
           if (index.dependencies['fabric-loader']) {
             loaderType = 'fabric';
@@ -3308,56 +4000,55 @@ module.exports = function(ipcMain) {
           }
         }
 
+        createdTargetDir = !fs.existsSync(targetClientDir);
+        activeImport.targetClientDir = targetClientDir;
+        activeImport.createdTargetDir = createdTargetDir;
         fs.mkdirSync(targetClientDir, { recursive: true });
 
         const overridesPath = path.join(tempDir, 'overrides');
         if (fs.existsSync(overridesPath)) {
-          event.sender.send('import-progress', { stage: 'copying_overrides', message: 'Копирование оверлей-файлов...', progress: 5 });
-          fs.cpSync(overridesPath, targetClientDir, { recursive: true, force: true });
+          emitImport({ stage: 'copying_overrides', text: 'Копирование оверлей-файлов...', percent: 5 });
+          await copyDirFilteredAsync(overridesPath, targetClientDir, { signal, filterOptions: importFilterOpts });
         }
         const clientOverridesPath = path.join(tempDir, 'client-overrides');
         if (fs.existsSync(clientOverridesPath)) {
-          event.sender.send('import-progress', { stage: 'copying_overrides', message: 'Копирование клиентских файлов...', progress: 8 });
-          fs.cpSync(clientOverridesPath, targetClientDir, { recursive: true, force: true });
+          emitImport({ stage: 'copying_overrides', text: 'Копирование клиентских файлов...', percent: 8 });
+          await copyDirFilteredAsync(clientOverridesPath, targetClientDir, { signal, filterOptions: importFilterOpts });
         }
 
         const files = (index.files || []).filter(f => !f.env || f.env.client !== 'unsupported');
         const totalFiles = files.length;
         if (totalFiles > 0) {
           let downloadedCount = 0;
-          const concurrency = 3;
-          for (let i = 0; i < files.length; i += concurrency) {
-            const chunk = files.slice(i, i + concurrency);
-            await Promise.all(chunk.map(async (file) => {
-              try {
-                const downloadUrl = file.downloads[0];
-                if (downloadUrl) {
-                  const dest = path.join(targetClientDir, file.path);
-                  const destFolder = path.dirname(dest);
-                  if (!fs.existsSync(destFolder)) {
-                    fs.mkdirSync(destFolder, { recursive: true });
-                  }
-                  await downloadFile(downloadUrl, dest);
-                }
-              } catch (err) {
-                console.error(`Ошибка при скачивании файла Modrinth ${file.path}: ${err.message}`);
-              } finally {
-                downloadedCount++;
-                const percentage = Math.min(95, Math.round(10 + (downloadedCount / totalFiles) * 85));
-                event.sender.send('import-progress', { 
-                  stage: 'downloading_mods', 
-                  message: `Загрузка файлов (${downloadedCount}/${totalFiles})...`, 
-                  progress: percentage, 
-                  current: downloadedCount, 
-                  total: totalFiles 
-                });
+          await runWithConcurrency(files, 4, async (file) => {
+            throwIfAborted();
+            try {
+              const downloadUrl = file.downloads[0];
+              if (downloadUrl) {
+                const dest = safeResolvePath(targetClientDir, file.path);
+                await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+                await downloadFile(downloadUrl, dest, null, signal);
               }
-            }));
-          }
+            } catch (err) {
+              if (signal.aborted || isAbortError(err)) throw err;
+              console.error(`Ошибка при скачивании файла Modrinth ${file.path}: ${err.message}`);
+              failedMods.push({ name: path.posix.basename(file.path), path: file.path, error: err.message });
+            } finally {
+              downloadedCount++;
+              const percentage = Math.min(95, Math.round(10 + (downloadedCount / totalFiles) * 85));
+              emitImport({
+                stage: 'downloading_mods',
+                text: `Загрузка файлов (${downloadedCount}/${totalFiles})...`,
+                percent: percentage,
+                current: downloadedCount,
+                total: totalFiles
+              });
+            }
+          }, signal);
         }
       } else if (type === 'prism' || type === 'multimc') {
-        await extract(selectedPath, { dir: tempDir });
-        
+        await extractWithCancel(selectedPath, tempDir);
+
         const findInstanceCfg = (dir) => {
           const items = fs.readdirSync(dir);
           for (const item of items) {
@@ -3388,7 +4079,7 @@ module.exports = function(ipcMain) {
 
         packName = cfg.name || 'Imported Pack';
         mcVersion = cfg.MCVersion || cfg.IntendedVersion || '1.20.1';
-        
+
         const cfgLower = cfgContent.toLowerCase();
         if (cfgLower.includes('fabric') || cfg.customLoaderName === 'Fabric') {
           loaderType = 'fabric';
@@ -3419,42 +4110,57 @@ module.exports = function(ipcMain) {
           throw new Error('Не найдена игровая папка (minecraft/.minecraft) внутри архива.');
         }
 
+        createdTargetDir = !fs.existsSync(targetClientDir);
+        activeImport.targetClientDir = targetClientDir;
+        activeImport.createdTargetDir = createdTargetDir;
         fs.mkdirSync(targetClientDir, { recursive: true });
-        event.sender.send('import-progress', { stage: 'copying_files', message: 'Копирование игровых файлов...', progress: 40 });
-        fs.cpSync(mcFolder, targetClientDir, { recursive: true, force: true });
+        emitImport({ stage: 'copying_files', text: 'Копирование игровых файлов...', percent: 40 });
+        await copyDirFilteredAsync(mcFolder, targetClientDir, {
+          signal,
+          filterOptions: importFilterOpts,
+          onProgress: (cur, tot) => {
+            const pct = Math.min(93, Math.round(40 + (cur / Math.max(1, tot)) * 53));
+            emitImport({ stage: 'copying_files', text: `Копирование файлов (${cur}/${tot})...`, percent: pct, current: cur, total: tot });
+          }
+        });
       }
 
-      event.sender.send('import-progress', { stage: 'finalizing', message: 'Сохранение сборки...', progress: 95 });
+      throwIfAborted();
+      emitImport({ stage: 'finalizing', text: 'Сохранение сборки...', percent: 95 });
+
+      const extraAssetSearchDirs = importSourceDir ? [importSourceDir] : [];
 
       if (isImportedPackOfficial && importedPackData) {
-        // For official packs, just save divpack.json in the client folder and skip custom_modpacks.json
+        rewriteLocalAssets(importedPackData, targetClientDir, extraAssetSearchDirs);
         fs.writeFileSync(path.join(targetClientDir, 'divpack.json'), JSON.stringify(importedPackData, null, 2));
-
-        event.sender.send('import-progress', { stage: 'completed', message: 'Импорт успешно завершен!', progress: 100 });
-
+        emitImport({ stage: 'completed', text: 'Импорт успешно завершен!', percent: 100 });
         if (tempDir && fs.existsSync(tempDir)) {
           fs.rmSync(tempDir, { recursive: true, force: true });
         }
-
         return { success: true, pack: importedPackData };
       }
 
+      const { remoteFiles: _ignoredRemoteFiles, formatVersion: _ignoredFormatVersion, ...restImportedPack } = importedPackData || {};
       const newPack = {
+        ...restImportedPack,
         id: packId,
         name: customMetadata?.name || packName,
         clientDir: customMetadata?.clientDir || clientDir,
         mcVersion: mcVersion,
         loaderType: loaderType,
         loaderVersion: loaderVersion || 'latest',
-        icon: customMetadata?.icon || 'fa-cube',
-        bgImage: customMetadata?.bgImage || '',
-        bgVideo: customMetadata?.bgVideo || '',
-        titleColor: customMetadata?.titleColor || '#ffffff',
-        description: customMetadata?.description || '',
+        icon: customMetadata?.icon || importedPackData?.icon || 'fa-solid fa-cube',
+        bgImage: customMetadata?.bgImage || importedPackData?.bgImage || '',
+        bgVideo: customMetadata?.bgVideo || importedPackData?.bgVideo || '',
+        logo: customMetadata?.logo || importedPackData?.logo || '',
+        titleColor: customMetadata?.titleColor || importedPackData?.titleColor || '#ffffff',
+        description: customMetadata?.description || importedPackData?.description || '',
         isCustom: true
       };
 
+      rewriteLocalAssets(newPack, targetClientDir, extraAssetSearchDirs);
       await resolveLoaderDetails(newPack);
+      throwIfAborted();
 
       fs.writeFileSync(path.join(targetClientDir, 'divpack.json'), JSON.stringify(newPack, null, 2));
 
@@ -3463,7 +4169,7 @@ module.exports = function(ipcMain) {
       if (fs.existsSync(file)) {
         packs = JSON.parse(fs.readFileSync(file, 'utf8'));
       }
-      
+
       const existingIndex = packs.findIndex(p => p.id === newPack.id);
       if (existingIndex > -1) {
         packs[existingIndex] = newPack;
@@ -3472,17 +4178,17 @@ module.exports = function(ipcMain) {
       }
       fs.writeFileSync(file, JSON.stringify(packs, null, 2));
 
-      event.sender.send('import-progress', { stage: 'completed', message: 'Импорт успешно завершен!', progress: 100 });
+      emitImport({ stage: 'completed', text: 'Импорт успешно завершен!', percent: 100 });
 
       if (tempDir && fs.existsSync(tempDir)) {
         fs.rmSync(tempDir, { recursive: true, force: true });
       }
 
       if (failedMods && failedMods.length > 0) {
-        event.sender.send('import-progress', {
+        emitImport({
           stage: 'completed',
-          message: `Импорт завершен, но не удалось скачать ${failedMods.length} мод(ов).`,
-          progress: 100,
+          text: `Импорт завершен, но не удалось скачать ${failedMods.length} мод(ов).`,
+          percent: 100,
           failedMods
         });
       }
@@ -3493,61 +4199,389 @@ module.exports = function(ipcMain) {
         warnings: (failedMods && failedMods.length > 0) ? failedMods : undefined
       };
     } catch (err) {
-      console.error('Extended import error:', err);
       if (tempDir && fs.existsSync(tempDir)) {
-        fs.rmSync(tempDir, { recursive: true, force: true });
+        try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
       }
+      if (signal.aborted || isAbortError(err)) {
+        if (createdTargetDir && targetClientDir && fs.existsSync(targetClientDir)) {
+          try { fs.rmSync(targetClientDir, { recursive: true, force: true }); } catch {}
+        }
+        emitImport({ stage: 'canceled', text: 'Импорт отменён', percent: 0 });
+        return { success: false, canceled: true, error: 'Отменено' };
+      }
+      console.error('Extended import error:', err);
+      return { success: false, error: err.message };
+    } finally {
+      activeImport = null;
+    }
+  });
+
+  ipcMain.handle('cancel-import', async () => {
+    if (!activeImport) {
+      return { success: false, error: 'Нет активного импорта' };
+    }
+    try {
+      activeImport.controller.abort();
+      return { success: true };
+    } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('export-pack-extended', async (event, packToExport) => {
+  ipcMain.handle('scan-export-pack', async (event, packOrId) => {
     try {
+      const packToScan = resolvePackArg(packOrId);
+      if (!packToScan || !packToScan.clientDir) {
+        return { success: false, error: 'Сборка не найдена' };
+      }
+      const clientPath = resolveClientPath(packToScan.clientDir);
+      if (!fs.existsSync(clientPath)) {
+        return {
+          success: true,
+          categories: {
+            core: { size: 0, count: 0 },
+            mods: { size: 0, count: 0 },
+            saves: { size: 0, count: 0 },
+            screenshots: { size: 0, count: 0 },
+            resourcepacks: { size: 0, count: 0 },
+            shaderpacks: { size: 0, count: 0 }
+          }
+        };
+      }
+
+      const isOfficial = !packToScan.isCustom;
+      const scanOpts = {
+        isOfficial,
+        includeSaves: true,
+        includeScreenshots: true,
+        includeResourcepacks: true,
+        includeShaderpacks: true
+      };
+
+      const categories = {
+        core: { size: 0, count: 0 },
+        mods: { size: 0, count: 0 },
+        saves: { size: 0, count: 0 },
+        screenshots: { size: 0, count: 0 },
+        resourcepacks: { size: 0, count: 0 },
+        shaderpacks: { size: 0, count: 0 }
+      };
+
+      function walk(currentDir, relPrefix) {
+        let entries;
+        try {
+          entries = fs.readdirSync(currentDir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries) {
+          const fullPath = path.join(currentDir, entry.name);
+          const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) {
+            if (shouldPruneDir(relPosix, scanOpts)) continue;
+            walk(fullPath, relPosix);
+          } else if (entry.isFile()) {
+            if (shouldExcludeFile(relPosix, scanOpts)) continue;
+            let size = 0;
+            try {
+              size = fs.statSync(fullPath).size;
+            } catch {
+              continue;
+            }
+            const lower = filterNormalizeRelPath(relPosix).toLowerCase();
+            let cat = 'core';
+            if (lower.startsWith('saves/')) cat = 'saves';
+            else if (lower.startsWith('screenshots/')) cat = 'screenshots';
+            else if (lower.startsWith('resourcepacks/')) cat = 'resourcepacks';
+            else if (lower.startsWith('shaderpacks/')) cat = 'shaderpacks';
+            else if (lower.startsWith('mods/')) cat = 'mods';
+            categories[cat].size += size;
+            categories[cat].count += 1;
+          }
+        }
+      }
+
+      walk(clientPath, '');
+      return { success: true, categories };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('cancel-export', async () => {
+    if (!activeExport) {
+      return { success: false, error: 'Нет активного экспорта' };
+    }
+    try {
+      activeExport.canceled = true;
+      activeExport.controller.abort();
+      if (activeExport.worker) {
+        try {
+          activeExport.worker.postMessage({ type: 'cancel' });
+        } catch {}
+        const w = activeExport.worker;
+        setTimeout(() => {
+          try { w.terminate(); } catch {}
+        }, 1500);
+      }
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('export-pack-extended', async (event, packOrId, options = {}) => {
+    if (activeExport) {
+      return { success: false, error: 'Экспорт уже выполняется' };
+    }
+    let filePath = '';
+    const controller = new AbortController();
+    const signal = controller.signal;
+
+    const emitExport = (payload) => {
+      try {
+        event.sender.send('export-progress', payload);
+      } catch {}
+    };
+
+    try {
+      const packToExport = resolvePackArg(packOrId);
       if (!packToExport) return { success: false, error: 'Сборка не найдена' };
 
-      const { canceled, filePath } = await dialog.showSaveDialog({
+      const saveRes = await dialog.showSaveDialog({
         title: 'Экспорт сборки',
         defaultPath: `${packToExport.name || 'modpack'}.zip`,
         filters: [{ name: 'DivLauncher Modpack', extensions: ['zip'] }]
       });
 
-      if (canceled || !filePath) return { success: false, error: 'Отменено' };
+      if (saveRes.canceled || !saveRes.filePath) {
+        return { success: false, canceled: true, error: 'Отменено' };
+      }
+      filePath = saveRes.filePath;
 
       const clientPath = resolveClientPath(packToExport.clientDir);
       if (!fs.existsSync(clientPath)) return { success: false, error: 'Директория клиента не найдена' };
 
-      fs.writeFileSync(path.join(clientPath, 'divpack.json'), JSON.stringify(packToExport, null, 2));
+      const exportOptions = {
+        smartExport: options?.smartExport !== false,
+        includeSaves: Boolean(options?.includeSaves),
+        includeScreenshots: Boolean(options?.includeScreenshots),
+        includeResourcepacks: Boolean(options?.includeResourcepacks),
+        includeShaderpacks: Boolean(options?.includeShaderpacks)
+      };
 
       const isOfficial = !packToExport.isCustom;
+      activeExport = { controller, worker: null, filePath, canceled: false };
 
-      return new Promise((resolve) => {
+      const remoteFiles = [];
+      const excludeRelPaths = new Set();
+
+      if (exportOptions.smartExport && !isOfficial) {
+        const candidateDirs = ['mods'];
+        if (exportOptions.includeResourcepacks) candidateDirs.push('resourcepacks');
+        if (exportOptions.includeShaderpacks) candidateDirs.push('shaderpacks');
+
+        const candidates = [];
+        for (const subDir of candidateDirs) {
+          const fullSub = path.join(clientPath, subDir);
+          if (!fs.existsSync(fullSub)) continue;
+          const walkCand = (dir, relPrefix) => {
+            const entries = fs.readdirSync(dir, { withFileTypes: true });
+            for (const entry of entries) {
+              const full = path.join(dir, entry.name);
+              const rel = `${relPrefix}/${entry.name}`;
+              if (entry.isDirectory()) {
+                if (shouldPruneDir(rel, { ...exportOptions, isOfficial })) continue;
+                walkCand(full, rel);
+              } else if (entry.isFile()) {
+                if (shouldExcludeFile(rel, { ...exportOptions, isOfficial })) continue;
+                try {
+                  const stat = fs.statSync(full);
+                  candidates.push({ fullPath: full, relPath: filterNormalizeRelPath(rel), size: stat.size });
+                } catch {}
+              }
+            }
+          };
+          walkCand(fullSub, subDir);
+        }
+
+        if (candidates.length > 0) {
+          const hashToItems = new Map();
+          for (let i = 0; i < candidates.length; i++) {
+            if (signal.aborted || activeExport.canceled) {
+              emitExport({ stage: 'canceling', percent: 0, text: 'Отмена экспорта...' });
+              return { success: false, canceled: true, error: 'Отменено' };
+            }
+            const item = candidates[i];
+            const pct = Math.round(((i + 1) / candidates.length) * 100);
+            if (i % 3 === 0 || i === candidates.length - 1) {
+              emitExport({
+                stage: 'hashing',
+                percent: pct,
+                current: i + 1,
+                total: candidates.length,
+                currentFile: item.relPath,
+                text: `Вычисление хэшей (${i + 1}/${candidates.length})...`
+              });
+            }
+            try {
+              const sha512 = await computeFileHash(item.fullPath, 'sha512');
+              item.sha512 = sha512;
+              if (!hashToItems.has(sha512)) hashToItems.set(sha512, []);
+              hashToItems.get(sha512).push(item);
+            } catch {}
+          }
+
+          const allHashes = Array.from(hashToItems.keys());
+          const chunkSize = 100;
+          for (let i = 0; i < allHashes.length; i += chunkSize) {
+            if (signal.aborted || activeExport.canceled) {
+              emitExport({ stage: 'canceling', percent: 0, text: 'Отмена экспорта...' });
+              return { success: false, canceled: true, error: 'Отменено' };
+            }
+            const chunk = allHashes.slice(i, i + chunkSize);
+            emitExport({
+              stage: 'resolving_modrinth',
+              percent: Math.round((Math.min(i + chunk.length, allHashes.length) / allHashes.length) * 100),
+              current: Math.min(i + chunk.length, allHashes.length),
+              total: allHashes.length,
+              text: `Поиск ссылок Modrinth (${Math.min(i + chunk.length, allHashes.length)}/${allHashes.length})...`
+            });
+            try {
+              const resp = await axios.post(
+                'https://api.modrinth.com/v2/version_files',
+                { hashes: chunk, algorithm: 'sha512' },
+                {
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'User-Agent': 'DivLauncher/1.0 (https://diverlin.ru)'
+                  },
+                  timeout: 20000,
+                  signal
+                }
+              );
+              const data = resp.data || {};
+              for (const [hash, versionObj] of Object.entries(data)) {
+                if (!versionObj || !Array.isArray(versionObj.files) || !versionObj.files.length) continue;
+                const matchedFile = versionObj.files.find(f => f.hashes?.sha512 === hash) || versionObj.files[0];
+                if (!matchedFile || !matchedFile.url) continue;
+                const matchedItems = hashToItems.get(hash) || [];
+                for (const item of matchedItems) {
+                  remoteFiles.push({
+                    path: item.relPath,
+                    downloads: [matchedFile.url],
+                    hashes: { sha512: hash },
+                    fileSize: item.size
+                  });
+                  excludeRelPaths.add(item.relPath.toLowerCase());
+                }
+              }
+            } catch (modrinthErr) {
+              if (signal.aborted || isAbortError(modrinthErr)) {
+                return { success: false, canceled: true, error: 'Отменено' };
+              }
+              sysLog(`[export-pack-extended] Modrinth hash lookup chunk failed (falling back to bundling): ${modrinthErr.message}`);
+            }
+          }
+        }
+      }
+
+      if (signal.aborted || activeExport.canceled) {
+        return { success: false, canceled: true, error: 'Отменено' };
+      }
+
+      const { exportedPack, extraFiles } = prepareExportPackMedia(packToExport, clientPath);
+      const divpackPayload = remoteFiles.length > 0
+        ? { ...exportedPack, formatVersion: 2, remoteFiles }
+        : { ...exportedPack };
+      const divpackOverrideJson = JSON.stringify(divpackPayload, null, 2);
+
+      const workerRes = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (res) => {
+          if (settled) return;
+          settled = true;
+          resolve(res);
+        };
+
         const workerPath = path.join(__dirname, 'export-worker.js');
         const worker = new Worker(workerPath, {
-          workerData: { clientPath, filePath, isOfficial }
+          workerData: {
+            clientPath,
+            filePath,
+            isOfficial,
+            options: exportOptions,
+            excludeRelPaths: Array.from(excludeRelPaths),
+            divpackOverrideJson,
+            extraFiles
+          }
         });
 
+        if (activeExport) {
+          activeExport.worker = worker;
+          if (activeExport.canceled || signal.aborted) {
+            try { worker.postMessage({ type: 'cancel' }); } catch {}
+          }
+        }
+
         worker.on('message', (msg) => {
-          if (msg.stage === 'archiving') {
-            event.sender.send('export-progress', msg);
+          if (msg.type === 'progress' || msg.stage === 'archiving') {
+            emitExport({
+              stage: msg.stage || 'archiving',
+              percent: typeof msg.percent === 'number' ? msg.percent : (msg.progress || 0),
+              currentFile: msg.currentFile,
+              current: msg.current,
+              total: msg.total,
+              text: msg.text || (msg.currentFile ? `Архивация: ${msg.currentFile}` : 'Архивация файлов...')
+            });
+            return;
+          }
+          if (msg.type === 'canceled') {
+            unlinkWithRetry(filePath).finally(() => finish({ success: false, canceled: true, error: 'Отменено' }));
             return;
           }
           if (msg.success) {
-            resolve({ success: true, filePath });
+            const totalSize = msg.totalBytes || (fs.existsSync(filePath) ? fs.statSync(filePath).size : 0);
+            finish({
+              success: true,
+              filePath,
+              totalSize,
+              remoteCount: remoteFiles.length,
+              bundledCount: msg.bundledCount || 0
+            });
           } else {
-            resolve({ success: false, error: msg.error || 'Ошибка при архивации сборки' });
+            unlinkWithRetry(filePath).finally(() => finish({ success: false, error: msg.error || 'Ошибка при архивации сборки' }));
           }
         });
 
         worker.on('error', (err) => {
-          resolve({ success: false, error: err.message });
+          const wasCanceled = Boolean(activeExport && activeExport.canceled);
+          unlinkWithRetry(filePath).finally(() => finish(
+            wasCanceled
+              ? { success: false, canceled: true, error: 'Отменено' }
+              : { success: false, error: err.message }
+          ));
         });
 
         worker.on('exit', (code) => {
-          resolve({ success: false, error: `Воркер завершился с ошибкой (код: ${code})` });
+          const wasCanceled = Boolean(activeExport && activeExport.canceled);
+          if (wasCanceled) {
+            unlinkWithRetry(filePath).finally(() => finish({ success: false, canceled: true, error: 'Отменено' }));
+          } else {
+            finish({ success: false, error: `Воркер завершился с ошибкой (код: ${code})` });
+          }
         });
       });
+
+      return workerRes;
     } catch (err) {
+      if (filePath) await unlinkWithRetry(filePath);
+      if (signal.aborted || isAbortError(err)) {
+        return { success: false, canceled: true, error: 'Отменено' };
+      }
       return { success: false, error: err.message };
+    } finally {
+      activeExport = null;
     }
   });
 
@@ -3998,23 +5032,42 @@ module.exports = function(ipcMain) {
     }
   });
 
-  ipcMain.handle('get-modrinth-versions', async (event, modId, loaders, gameVersions) => {
-    sysLog(`[IPC get-modrinth-versions] modId: ${modId}, loaders: ${JSON.stringify(loaders)}, gameVersions: ${JSON.stringify(gameVersions)}`);
+  ipcMain.handle('get-modrinth-versions', async (event, modId, loaders, gameVersions, projectType) => {
+    sysLog(`[IPC get-modrinth-versions] modId: ${modId}, loaders: ${JSON.stringify(loaders)}, gameVersions: ${JSON.stringify(gameVersions)}, projectType: ${projectType}`);
     try {
+      const normalizedType = typeof projectType === 'string' ? projectType.toLowerCase() : '';
+      const isNonModAsset = normalizedType === 'shader' || normalizedType === 'resourcepack';
+      const normalizedLoaders = Array.isArray(loaders)
+        ? loaders.filter(Boolean).map(l => String(l).toLowerCase())
+        : (typeof loaders === 'string' && loaders.trim() ? [loaders.trim().toLowerCase()] : []);
+      const normalizedGameVersions = Array.isArray(gameVersions)
+        ? gameVersions.filter(Boolean).map(v => String(v))
+        : (typeof gameVersions === 'string' && gameVersions.trim() ? [gameVersions.trim()] : []);
+
       const params = {};
-      if (loaders && loaders.length > 0) {
-        params.loaders = JSON.stringify(loaders.map(l => l.toLowerCase()));
+      if (!isNonModAsset && normalizedLoaders.length > 0) {
+        params.loaders = JSON.stringify(normalizedLoaders);
       }
-      if (gameVersions && gameVersions.length > 0) {
-        params.game_versions = JSON.stringify(gameVersions);
+      if (normalizedGameVersions.length > 0) {
+        params.game_versions = JSON.stringify(normalizedGameVersions);
       }
 
-      const response = await axios.get(`https://api.modrinth.com/v2/project/${modId}/version`, {
+      const headers = { 'User-Agent': 'D1verlin/DivLauncher/1.0.0 (contact@diverlin.ru)' };
+      let response = await axios.get(`https://api.modrinth.com/v2/project/${modId}/version`, {
         params,
-        headers: { 'User-Agent': 'D1verlin/DivLauncher/1.0.0 (contact@diverlin.ru)' }
+        headers
       });
 
-      const versions = response.data || [];
+      let versions = response.data || [];
+
+      // For shaders/resourcepacks (or when no loader filter was provided), fall back without strict game_versions if empty
+      if (versions.length === 0 && params.game_versions && (isNonModAsset || (!normalizedType && !params.loaders))) {
+        sysLog(`[IPC get-modrinth-versions] 0 versions matched game_versions=${params.game_versions} for ${modId}; retrying without game_versions filter.`);
+        response = await axios.get(`https://api.modrinth.com/v2/project/${modId}/version`, {
+          headers
+        });
+        versions = response.data || [];
+      }
       const mappedVersions = versions.map(v => {
         const primaryFile = v.files.find(f => f.primary) || v.files[0];
         return {
@@ -4278,6 +5331,1337 @@ module.exports = function(ipcMain) {
     }
   });
 
+  // --- PACK INTEGRITY, MAINTENANCE & FILES MANIFEST IPC ---
 
+  ipcMain.handle('check-pack-integrity', async (event, pack) => {
+    try {
+      if (!pack || !pack.clientDir) {
+        return { success: false, error: 'Не указана сборка' };
+      }
+      if (isPackRunning(pack)) {
+        return { success: false, error: 'Невозможно проверить целостность во время работы игры. Закройте Minecraft и повторите попытку.' };
+      }
+      const rootDir = resolveClientPath(pack.clientDir);
+      const report = await checkPackIntegrity(pack, rootDir, {
+        targetSide: 'client',
+        onProgress: (progress) => {
+          event.sender.send('integrity-progress', progress);
+        }
+      });
+      return { success: true, report };
+    } catch (err) {
+      sysLog(`[check-pack-integrity] error: ${err.message}`);
+      return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('repair-pack-integrity', async (event, pack, options = {}) => {
+    try {
+      if (!pack || !pack.clientDir) {
+        return { success: false, error: 'Не указана сборка' };
+      }
+      if (isPackRunning(pack)) {
+        return { success: false, error: 'Невозможно восстановить файлы во время работы игры. Закройте Minecraft и повторите попытку.' };
+      }
+      const rootDir = resolveClientPath(pack.clientDir);
+      const { fixRequired = true, restoreModifiedPaths = [] } = options || {};
+      const res = await repairPackIntegrity(pack, rootDir, {
+        fixRequired: Boolean(fixRequired),
+        restoreModifiedPaths: Array.isArray(restoreModifiedPaths) ? restoreModifiedPaths : [],
+        targetSide: 'client',
+        onProgress: (progress) => {
+          event.sender.send('integrity-progress', progress);
+        }
+      });
+      return {
+        success: true,
+        repairedCount: res.repairedCount,
+        deletedCount: res.deletedCount,
+        failed: res.failed
+      };
+    } catch (err) {
+      sysLog(`[repair-pack-integrity] error: ${err.message}`);
+      return { success: false, error: err.message };
+    }
+  });
+
+  function calcDirSize(dirPath) {
+    let total = 0;
+    if (!fs.existsSync(dirPath)) return 0;
+    const stack = [dirPath];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      let entries;
+      try {
+        entries = fs.readdirSync(current, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        const full = path.join(current, entry.name);
+        try {
+          if (entry.isDirectory()) {
+            stack.push(full);
+          } else if (entry.isFile()) {
+            total += fs.statSync(full).size;
+          }
+        } catch {}
+      }
+    }
+    return total;
+  }
+
+  ipcMain.handle('get-pack-disk-usage', async (event, clientDir) => {
+    try {
+      if (!clientDir) return { success: false, error: 'Не указана папка сборки' };
+      const rootDir = resolveClientPath(clientDir);
+      const breakdown = {
+        mods: 0,
+        config: 0,
+        saves: 0,
+        resourcepacks: 0,
+        shaderpacks: 0,
+        logs: 0,
+        other: 0
+      };
+      if (!fs.existsSync(rootDir)) {
+        return { success: true, totalBytes: 0, breakdown };
+      }
+
+      const topEntries = fs.readdirSync(rootDir, { withFileTypes: true });
+      for (const entry of topEntries) {
+        const full = path.join(rootDir, entry.name);
+        const lower = entry.name.toLowerCase();
+        let size = 0;
+        try {
+          size = entry.isDirectory() ? calcDirSize(full) : (entry.isFile() ? fs.statSync(full).size : 0);
+        } catch {}
+
+        if (lower === 'mods') breakdown.mods += size;
+        else if (lower === 'config' || lower === 'defaultconfigs') breakdown.config += size;
+        else if (lower === 'saves') breakdown.saves += size;
+        else if (lower === 'resourcepacks') breakdown.resourcepacks += size;
+        else if (lower === 'shaderpacks') breakdown.shaderpacks += size;
+        else if (lower === 'logs' || lower === 'crash-reports') breakdown.logs += size;
+        else breakdown.other += size;
+      }
+
+      const totalBytes = Object.values(breakdown).reduce((acc, v) => acc + v, 0);
+      return { success: true, totalBytes, breakdown };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('clear-pack-logs', async (event, clientDir) => {
+    try {
+      if (!clientDir) return { success: false, error: 'Не указана папка сборки' };
+      const rootDir = resolveClientPath(clientDir);
+      const targetDirs = [path.join(rootDir, 'logs'), path.join(rootDir, 'crash-reports')];
+      let freedBytes = 0;
+      let deletedFiles = 0;
+
+      for (const dir of targetDirs) {
+        if (!fs.existsSync(dir)) continue;
+        const entries = fs.readdirSync(dir, { withFileTypes: true });
+        for (const entry of entries) {
+          const full = path.join(dir, entry.name);
+          try {
+            if (entry.isDirectory()) {
+              freedBytes += calcDirSize(full);
+              fs.rmSync(full, { recursive: true, force: true });
+              deletedFiles++;
+            } else if (entry.isFile()) {
+              const size = fs.statSync(full).size;
+              fs.unlinkSync(full);
+              freedBytes += size;
+              deletedFiles++;
+            }
+          } catch {}
+        }
+      }
+
+      return { success: true, freedBytes, deletedFiles };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('backup-pack-saves', async (event, clientDir, packName) => {
+    try {
+      if (!clientDir) return { success: false, error: 'Не указана папка сборки' };
+      const rootDir = resolveClientPath(clientDir);
+      const savesDir = path.join(rootDir, 'saves');
+      if (!fs.existsSync(savesDir) || fs.readdirSync(savesDir).length === 0) {
+        return { success: false, error: 'Папка миров (saves) пуста или не найдена' };
+      }
+
+      const backupsDir = path.join(rootDir, 'backups');
+      if (!fs.existsSync(backupsDir)) fs.mkdirSync(backupsDir, { recursive: true });
+
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const timestamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const backupPath = path.join(backupsDir, `saves-${timestamp}.zip`);
+
+      await new Promise((resolve, reject) => {
+        const output = fs.createWriteStream(backupPath);
+        const archive = archiver('zip', { zlib: { level: 6 } });
+        output.on('close', resolve);
+        output.on('error', reject);
+        archive.on('error', reject);
+        archive.pipe(output);
+        archive.directory(savesDir, 'saves');
+        archive.finalize();
+      });
+
+      const sizeBytes = fs.existsSync(backupPath) ? fs.statSync(backupPath).size : 0;
+      return { success: true, backupPath, sizeBytes };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('import-pack-asset', async (event, clientDir, projectType = 'resourcepack') => {
+    try {
+      if (!clientDir) return { success: false, error: 'Не указана папка сборки' };
+      const { BrowserWindow } = require('electron');
+      const focusedWindow = BrowserWindow.getFocusedWindow();
+      const isShader = projectType === 'shader' || projectType === 'shaderpacks';
+      const subFolder = isShader ? 'shaderpacks' : 'resourcepacks';
+
+      const result = await dialog.showOpenDialog(focusedWindow, {
+        title: isShader ? 'Выберите ZIP-архивы шейдеров' : 'Выберите ZIP-архивы ресурспаков',
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: 'ZIP архивы', extensions: ['zip'] }]
+      });
+
+      if (result.canceled || !result.filePaths.length) {
+        return { success: true, canceled: true, imported: [] };
+      }
+
+      const targetDir = path.join(resolveClientPath(clientDir), subFolder);
+      if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+
+      const imported = [];
+      for (const srcPath of result.filePaths) {
+        const fileName = path.basename(srcPath);
+        const destPath = path.join(targetDir, fileName);
+        fs.copyFileSync(srcPath, destPath);
+        imported.push(fileName);
+      }
+
+      return { success: true, canceled: false, imported };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('open-pack-subfolder', async (event, clientDir, subfolder) => {
+    try {
+      if (!clientDir) return { success: false, error: 'Не указана папка сборки' };
+      const ALLOWED_SUBFOLDERS = ['mods', 'config', 'saves', 'resourcepacks', 'shaderpacks', 'logs', 'backups'];
+      if (!ALLOWED_SUBFOLDERS.includes(subfolder)) {
+        return { success: false, error: `Недопустимая подпапка: ${subfolder}` };
+      }
+      const targetDir = path.join(resolveClientPath(clientDir), subfolder);
+      if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+      await shell.openPath(targetDir);
+      return { success: true, path: targetDir };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  function extractR2KeyFromUrl(manifestUrl) {
+    if (!manifestUrl || typeof manifestUrl !== 'string') return '';
+    const trimmed = manifestUrl.trim();
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      return trimmed.replace(/^\/+/, '');
+    }
+    try {
+      const parsed = new URL(trimmed);
+      return decodeURIComponent(parsed.pathname).replace(/^\/+/, '');
+    } catch {
+      return trimmed.replace(/^https?:\/\/[^/]+\//i, '').replace(/^\/+/, '');
+    }
+  }
+
+  ipcMain.handle('r2-get-files-manifest', async (event, payload = {}) => {
+    const token = (payload && payload.token) || getWebToken();
+    const manifestUrl = payload && payload.manifestUrl;
+    if (!token) return { success: false, error: 'Не авторизован' };
+    if (!manifestUrl) return { success: false, error: 'Не указан URL манифеста' };
+    try {
+      const resp = await axios.get(`${AUTH_SERVER}/api/admin/r2/files-manifest`, {
+        params: { url: manifestUrl },
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      return {
+        success: true,
+        manifest: resp.data?.manifest || { version: 1, files: [] },
+        notFound: Boolean(resp.data?.notFound)
+      };
+    } catch (err) {
+      if (err.response?.status === 404) {
+        sysLog(`[r2-get-files-manifest] Backend returned 404 for /api/admin/r2/files-manifest, falling back to direct fetch of ${manifestUrl}`);
+        const trimmedUrl = String(manifestUrl).trim();
+        const baseUrl = (trimmedUrl.startsWith('http://') || trimmedUrl.startsWith('https://'))
+          ? trimmedUrl
+          : `https://mc.diverlin.ru/${extractR2KeyFromUrl(trimmedUrl)}`;
+        const sep = baseUrl.includes('?') ? '&' : '?';
+        const directUrl = `${baseUrl}${sep}t=${Date.now()}`;
+        try {
+          const directResp = await axios.get(directUrl, { timeout: 15000 });
+          let data = directResp.data;
+          if (typeof data === 'string') {
+            data = JSON.parse(data);
+          }
+          const manifest = (data && typeof data === 'object' && !Array.isArray(data))
+            ? data
+            : { version: 1, files: [] };
+          return { success: true, manifest, notFound: false };
+        } catch (directErr) {
+          if (directErr.response?.status === 404) {
+            return { success: true, manifest: { version: 1, files: [] }, notFound: true };
+          }
+          return {
+            success: false,
+            error: directErr.response?.data?.message || directErr.response?.data?.error || directErr.message
+          };
+        }
+      }
+      return { success: false, error: err.response?.data?.message || err.response?.data?.error || err.message };
+    }
+  });
+
+  ipcMain.handle('r2-save-files-manifest', async (event, payload = {}) => {
+    const token = (payload && payload.token) || getWebToken();
+    const manifestUrl = payload && payload.manifestUrl;
+    const manifest = payload && payload.manifest;
+    const key = (payload && payload.key) || extractR2KeyFromUrl(manifestUrl);
+    if (!token) return { success: false, error: 'Не авторизован' };
+    if (!key) return { success: false, error: 'Не удалось определить ключ R2 для files.json' };
+    try {
+      const resp = await axios.put(
+        `${AUTH_SERVER}/api/admin/r2/files-manifest`,
+        { key, url: manifestUrl, manifest },
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          }
+        }
+      );
+      return { success: true, ...resp.data };
+    } catch (err) {
+      if (err.response?.status === 404) {
+        sysLog(`[r2-save-files-manifest] Backend returned 404 for /api/admin/r2/files-manifest, falling back to direct R2 / /api/admin/r2/upload for key=${key}`);
+        const jsonContent = typeof manifest === 'string' ? manifest : JSON.stringify(manifest, null, 2);
+        const jsonBuffer = Buffer.from(jsonContent, 'utf8');
+
+        try {
+          const publicUrl = await uploadBufferToR2Direct(jsonBuffer, key, 'application/json');
+          return { success: true, key, url: publicUrl };
+        } catch (directErr) {
+          sysLog(`[r2-save-files-manifest] Direct R2 upload failed (${directErr.message}), falling back to /api/admin/r2/upload`);
+          try {
+            const fileName = path.basename(key) || 'files.json';
+            const boundary = `----FormBoundary${require('crypto').randomBytes(8).toString('hex')}`;
+            const CRLF = '\r\n';
+            const header = Buffer.from(
+              `--${boundary}${CRLF}` +
+              `Content-Disposition: form-data; name="file"; filename="${fileName}"${CRLF}` +
+              `Content-Type: application/json${CRLF}${CRLF}`
+            );
+            const footer = Buffer.from(`${CRLF}--${boundary}--${CRLF}`);
+            const body = Buffer.concat([header, jsonBuffer, footer]);
+
+            const uploadResp = await axios.post(`${AUTH_SERVER}/api/admin/r2/upload`, body, {
+              params: { key },
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': `multipart/form-data; boundary=${boundary}`,
+                'Content-Length': body.length
+              },
+              maxContentLength: Infinity,
+              maxBodyLength: Infinity
+            });
+            return {
+              success: true,
+              key,
+              url: uploadResp.data?.url || `https://mc.diverlin.ru/${key}`,
+              ...uploadResp.data
+            };
+          } catch (uploadErr) {
+            return {
+              success: false,
+              error: uploadErr.response?.data?.message || uploadErr.response?.data?.error || uploadErr.message
+            };
+          }
+        }
+      }
+      return { success: false, error: err.response?.data?.message || err.response?.data?.error || err.message };
+    }
+  });
+
+  ipcMain.handle('r2-select-pack-files', async (event, payload = {}) => {
+    try {
+      const mode = (payload && payload.mode) || 'files';
+      const { BrowserWindow } = require('electron');
+      const focusedWindow = BrowserWindow.getFocusedWindow();
+
+      if (mode === 'folder') {
+        const result = await dialog.showOpenDialog(focusedWindow, {
+          title: 'Выберите папку сборки для загрузки',
+          properties: ['openDirectory']
+        });
+        if (result.canceled || !result.filePaths.length) {
+          return { success: true, canceled: true, baseDir: null, files: [] };
+        }
+        const selectedDir = result.filePaths[0];
+        const folderName = path.basename(selectedDir);
+        const KNOWN_PACK_SUBDIRS = new Set([
+          'config', 'defaultconfigs', 'resourcepacks', 'shaderpacks',
+          'kubejs', 'scripts', 'mods', 'datapacks', 'patchouli_books', 'global_packs'
+        ]);
+        const prefixFolder = KNOWN_PACK_SUBDIRS.has(folderName.toLowerCase()) ? folderName : '';
+        const collected = [];
+
+        function walk(currentDir, relPrefix) {
+          const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+          for (const entry of entries) {
+            const fullPath = path.join(currentDir, entry.name);
+            const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+            if (isBlockedPath(relPosix)) continue;
+            if (entry.isDirectory()) {
+              walk(fullPath, relPosix);
+            } else if (entry.isFile()) {
+              try {
+                const stat = fs.statSync(fullPath);
+                collected.push({
+                  absolutePath: fullPath,
+                  relativePath: normalizeRelPath(relPosix),
+                  size: stat.size
+                });
+              } catch {}
+            }
+          }
+        }
+
+        walk(selectedDir, prefixFolder);
+        return { success: true, canceled: false, baseDir: selectedDir, files: collected };
+      }
+
+      const result = await dialog.showOpenDialog(focusedWindow, {
+        title: 'Выберите файлы для загрузки',
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: 'Все файлы', extensions: ['*'] }]
+      });
+      if (result.canceled || !result.filePaths.length) {
+        return { success: true, canceled: true, baseDir: null, files: [] };
+      }
+
+      const files = result.filePaths.map((fp) => ({
+        absolutePath: fp,
+        relativePath: path.basename(fp),
+        size: fs.existsSync(fp) ? fs.statSync(fp).size : 0
+      }));
+      return {
+        success: true,
+        canceled: false,
+        baseDir: path.dirname(result.filePaths[0]),
+        files
+      };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('r2-upload-pack-files', async (event, payload = {}) => {
+    const token = (payload && payload.token) || getWebToken();
+    if (!token) return { success: false, error: 'Не авторизован' };
+
+    const basePrefix = String((payload && payload.basePrefix) || '').replace(/^\/+|\/+$/g, '');
+    const files = Array.isArray(payload && payload.files) ? payload.files : [];
+    if (files.length === 0) {
+      return { success: true, uploaded: [], failed: [] };
+    }
+
+    const uploaded = [];
+    const failed = [];
+    const total = files.length;
+
+    for (let i = 0; i < total; i++) {
+      const item = files[i];
+      const absPath = item && item.absolutePath;
+      const rawRel = item && item.relativePath;
+
+      let normRel;
+      try {
+        normRel = normalizeRelPath(rawRel);
+      } catch (err) {
+        failed.push({ path: rawRel || absPath || 'unknown', error: err.message });
+        continue;
+      }
+
+      if (isBlockedPath(normRel)) {
+        failed.push({ path: normRel, error: 'Файл находится в списке запрещённых путей' });
+        continue;
+      }
+
+      if (!absPath || !fs.existsSync(absPath)) {
+        failed.push({ path: normRel, error: 'Локальный файл не найден' });
+        continue;
+      }
+
+      try {
+        const sha256 = await computeFileSha256(absPath);
+        const size = fs.statSync(absPath).size;
+        const remoteKey = basePrefix ? `${basePrefix}/${normRel}` : normRel;
+        const fileName = path.basename(absPath);
+
+        let publicUrl = null;
+        try {
+          publicUrl = await uploadToR2Direct(absPath, remoteKey, (filePct) => {
+            const overall = Math.round(((i + filePct / 100) / total) * 100);
+            event.sender.send('r2-upload-progress', overall);
+          });
+        } catch (directErr) {
+          sysLog(`[r2-upload-pack-files] Direct R2 upload failed for ${normRel}, falling back: ${directErr.message}`);
+          const fileBuffer = fs.readFileSync(absPath);
+          const boundary = `----FormBoundary${require('crypto').randomBytes(8).toString('hex')}`;
+          const CRLF = '\r\n';
+          const header = Buffer.from(
+            `--${boundary}${CRLF}` +
+            `Content-Disposition: form-data; name="file"; filename="${fileName}"${CRLF}` +
+            `Content-Type: application/octet-stream${CRLF}${CRLF}`
+          );
+          const footer = Buffer.from(`${CRLF}--${boundary}--${CRLF}`);
+          const body = Buffer.concat([header, fileBuffer, footer]);
+
+          const resp = await axios.post(`${AUTH_SERVER}/api/admin/r2/upload`, body, {
+            params: { key: remoteKey },
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': `multipart/form-data; boundary=${boundary}`,
+              'Content-Length': body.length
+            },
+            maxContentLength: Infinity,
+            maxBodyLength: Infinity,
+            onUploadProgress: (progressEvent) => {
+              if (progressEvent.total) {
+                const filePct = progressEvent.loaded / progressEvent.total;
+                const overall = Math.round(((i + filePct) / total) * 100);
+                event.sender.send('r2-upload-progress', overall);
+              }
+            }
+          });
+          publicUrl = resp.data?.url || `https://mc.diverlin.ru/${remoteKey}`;
+        }
+
+        uploaded.push({
+          path: normRel,
+          url: publicUrl,
+          sha256,
+          size,
+          policy: inferDefaultPolicy(normRel),
+          side: inferDefaultSide(normRel)
+        });
+        event.sender.send('r2-upload-progress', Math.round(((i + 1) / total) * 100));
+      } catch (err) {
+        failed.push({ path: normRel, error: err.response?.data?.error || err.message });
+      }
+    }
+
+    return { success: true, uploaded, failed };
+  });
+
+  // --- HELPER: upload file / buffer to R2 with fallback & retries ---
+  async function uploadFileToR2WithFallback(absPath, remoteKey, token, { onProgress = null, signal = null, retries = 2 } = {}) {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      if (signal && signal.aborted) {
+        const abortErr = new Error('ABORTED');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      try {
+        try {
+          return await uploadToR2Direct(absPath, remoteKey, onProgress);
+        } catch (directErr) {
+          if ((signal && signal.aborted) || isAbortError(directErr)) throw directErr;
+          sysLog(`[R2 upload] Direct upload failed for ${remoteKey} (${directErr.message}), falling back to backend`);
+          const fileName = path.basename(remoteKey || absPath).replace(/["\r\n]/g, '_');
+          const fileBuffer = fs.readFileSync(absPath);
+          const contentType = inferContentType(remoteKey || absPath);
+          const boundary = `----FormBoundary${crypto.randomBytes(8).toString('hex')}`;
+          const CRLF = '\r\n';
+          const header = Buffer.from(
+            `--${boundary}${CRLF}` +
+            `Content-Disposition: form-data; name="file"; filename="${fileName}"${CRLF}` +
+            `Content-Type: ${contentType}${CRLF}${CRLF}`
+          );
+          const footer = Buffer.from(`${CRLF}--${boundary}--${CRLF}`);
+          const body = Buffer.concat([header, fileBuffer, footer]);
+
+          const resp = await axios.post(`${AUTH_SERVER}/api/admin/r2/upload`, body, {
+            params: { key: remoteKey },
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': `multipart/form-data; boundary=${boundary}`,
+              'Content-Length': body.length
+            },
+            maxContentLength: Infinity,
+            maxBodyLength: Infinity,
+            signal: signal || undefined,
+            onUploadProgress: (progressEvent) => {
+              if (onProgress && progressEvent.total) {
+                onProgress(Math.round((progressEvent.loaded / progressEvent.total) * 100));
+              }
+            }
+          });
+          return resp.data?.url || `https://mc.diverlin.ru/${remoteKey}`;
+        }
+      } catch (err) {
+        lastErr = err;
+        if ((signal && signal.aborted) || isAbortError(err)) throw err;
+        if (attempt < retries) {
+          await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+        }
+      }
+    }
+    throw lastErr;
+  }
+
+  async function uploadBufferToR2WithFallback(buffer, remoteKey, contentType, token, { signal = null } = {}) {
+    try {
+      return await uploadBufferToR2Direct(buffer, remoteKey, contentType);
+    } catch (directErr) {
+      if ((signal && signal.aborted) || isAbortError(directErr)) throw directErr;
+      const fileName = path.basename(remoteKey) || 'file.json';
+      const boundary = `----FormBoundary${crypto.randomBytes(8).toString('hex')}`;
+      const CRLF = '\r\n';
+      const header = Buffer.from(
+        `--${boundary}${CRLF}` +
+        `Content-Disposition: form-data; name="file"; filename="${fileName}"${CRLF}` +
+        `Content-Type: ${contentType}${CRLF}${CRLF}`
+      );
+      const footer = Buffer.from(`${CRLF}--${boundary}--${CRLF}`);
+      const body = Buffer.concat([header, buffer, footer]);
+
+      const resp = await axios.post(`${AUTH_SERVER}/api/admin/r2/upload`, body, {
+        params: { key: remoteKey },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+          'Content-Length': body.length
+        },
+        maxContentLength: Infinity,
+        maxBodyLength: Infinity,
+        signal: signal || undefined
+      });
+      return resp.data?.url || `https://mc.diverlin.ru/${remoteKey}`;
+    }
+  }
+
+  // --- TASK 1: ENSURE OFFICIAL PACK MANIFESTS ON R2 ---
+  ipcMain.handle('r2-ensure-pack-manifests', async (event, payload = {}) => {
+    const token = getWebToken();
+    if (!token) return { success: false, error: 'Не авторизован' };
+
+    const { packId, modsJsonUrl, filesManifestUrl } = payload || {};
+    try {
+      const resp = await axios.post(
+        `${AUTH_SERVER}/api/admin/r2/ensure-pack-manifests`,
+        { packId, modsJsonUrl, filesManifestUrl },
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          timeout: 20000
+        }
+      );
+      return { success: true, ...resp.data };
+    } catch (err) {
+      if (err.response?.status !== 404) {
+        return { success: false, error: err.response?.data?.message || err.response?.data?.error || err.message };
+      }
+
+      // 404 fallback when backend hasn't deployed /api/admin/r2/ensure-pack-manifests yet
+      sysLog('[r2-ensure-pack-manifests] Backend returned 404, falling back to direct R2 / HEAD check');
+      const r2Origin = 'https://mc.diverlin.ru';
+      const created = { modsJson: false, filesJson: false };
+      const skipped = { modsJson: false, filesJson: false };
+
+      async function checkObjectExists(key, publicUrl) {
+        try {
+          const { s3, bucketName } = getR2Client();
+          await s3.send(new HeadObjectCommand({ Bucket: bucketName, Key: key }));
+          return true;
+        } catch (s3Err) {
+          if (s3Err.name === 'NotFound' || s3Err.name === 'NoSuchKey' || s3Err.$metadata?.httpStatusCode === 404) {
+            return false;
+          }
+          // Fallback to public HTTP HEAD
+          try {
+            await axios.head(`${publicUrl}?t=${Date.now()}`, { timeout: 10000 });
+            return true;
+          } catch (httpErr) {
+            if (httpErr.response?.status === 404) return false;
+            throw httpErr;
+          }
+        }
+      }
+
+      async function ensureOne(urlStr, defaultObj) {
+        if (!urlStr || typeof urlStr !== 'string' || !urlStr.trim()) {
+          return 'skipped';
+        }
+        let parsed;
+        try {
+          parsed = new URL(urlStr.trim());
+        } catch {
+          return 'skipped';
+        }
+        if (parsed.origin !== r2Origin) {
+          return 'skipped';
+        }
+        const key = extractR2KeyFromUrl(urlStr.trim());
+        if (!key) return 'skipped';
+
+        const exists = await checkObjectExists(key, urlStr.trim());
+        if (exists) return 'skipped';
+
+        const buf = Buffer.from(JSON.stringify(defaultObj, null, 2), 'utf8');
+        await uploadBufferToR2WithFallback(buf, key, 'application/json', token);
+        return 'created';
+      }
+
+      try {
+        const modsRes = await ensureOne(modsJsonUrl, []);
+        if (modsRes === 'created') created.modsJson = true;
+        else skipped.modsJson = true;
+
+        const filesRes = await ensureOne(filesManifestUrl, { version: 1, files: [] });
+        if (filesRes === 'created') created.filesJson = true;
+        else skipped.filesJson = true;
+
+        return { success: true, created, skipped };
+      } catch (fallbackErr) {
+        return { success: false, error: fallbackErr.message };
+      }
+    }
+  });
+
+  // --- DELETE OFFICIAL PACK FILES ON R2 ---
+  ipcMain.handle('r2-delete-pack-files', async (_event, pack) => {
+    const token = getWebToken();
+    if (!token) return { success: false, error: 'Не авторизован' };
+
+    const cleanId = String(pack?.id || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    if (!cleanId || cleanId === 'updates' || cleanId === 'packs') {
+      return { success: false, error: 'Некорректный ID сборки для удаления файлов на R2' };
+    }
+
+    const prefix = `DivLauncher/${cleanId}/`;
+    const r2Origin = 'https://mc.diverlin.ru';
+    const keys = [];
+
+    if (pack?.packZipUrl && typeof pack.packZipUrl === 'string' && pack.packZipUrl.trim()) {
+      try {
+        const parsed = new URL(pack.packZipUrl.trim());
+        if (parsed.origin.toLowerCase() === r2Origin) {
+          const zipKey = extractR2KeyFromUrl(pack.packZipUrl.trim());
+          if (zipKey && zipKey.toLowerCase() !== 'divlauncher/modpacks.json' && !zipKey.startsWith(prefix)) {
+            keys.push(zipKey);
+          }
+        }
+      } catch {
+        // Ignore malformed packZipUrl
+      }
+    }
+
+    try {
+      const resp = await axios.post(
+        `${AUTH_SERVER}/api/admin/r2/delete-prefix`,
+        { prefix, keys },
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          timeout: 60000
+        }
+      );
+      return { success: true, deletedCount: resp.data?.deletedCount ?? 0 };
+    } catch (err) {
+      if (err.response?.status !== 404) {
+        return { success: false, error: err.response?.data?.message || err.response?.data?.error || err.message };
+      }
+
+      // 404 fallback when backend hasn't deployed /api/admin/r2/delete-prefix yet
+      sysLog(`[r2-delete-pack-files] Backend returned 404 for /api/admin/r2/delete-prefix, falling back to direct R2 deletion for ${prefix}`);
+      try {
+        const { s3, bucketName } = getR2Client();
+        const keySet = new Set();
+        let continuationToken;
+
+        do {
+          const params = {
+            Bucket: bucketName,
+            Prefix: prefix
+          };
+          if (continuationToken) {
+            params.ContinuationToken = continuationToken;
+          }
+          const data = await s3.send(new ListObjectsV2Command(params));
+          if (data.Contents) {
+            for (const obj of data.Contents) {
+              if (obj.Key && obj.Key.toLowerCase() !== 'divlauncher/modpacks.json') {
+                keySet.add(obj.Key);
+              }
+            }
+          }
+          continuationToken = data.IsTruncated ? data.NextContinuationToken : undefined;
+        } while (continuationToken);
+
+        for (const k of keys) {
+          if (k && k.toLowerCase() !== 'divlauncher/modpacks.json') {
+            keySet.add(k);
+          }
+        }
+
+        const allKeys = Array.from(keySet);
+        let deletedCount = 0;
+
+        for (let i = 0; i < allKeys.length; i += 1000) {
+          const chunk = allKeys.slice(i, i + 1000);
+          const result = await s3.send(new DeleteObjectsCommand({
+            Bucket: bucketName,
+            Delete: {
+              Objects: chunk.map(Key => ({ Key })),
+              Quiet: true
+            }
+          }));
+          const errorCount = Array.isArray(result.Errors) ? result.Errors.length : 0;
+          if (errorCount > 0) {
+            sysLog(`[r2-delete-pack-files] Direct DeleteObjectsCommand errors: ${JSON.stringify(result.Errors)}`);
+          }
+          deletedCount += chunk.length - errorCount;
+        }
+
+        return { success: true, deletedCount };
+      } catch (fallbackErr) {
+        return { success: false, error: fallbackErr.message || String(fallbackErr) };
+      }
+    }
+  });
+
+  // --- TASK 3: FILE-BASED PROMOTE CUSTOM PACK TO OFFICIAL R2 ---
+  ipcMain.handle('cancel-promote', async () => {
+    if (!activePromote) {
+      return { success: false, error: 'Нет активной публикации' };
+    }
+    try {
+      activePromote.controller.abort();
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('promote-pack-to-r2', async (event, rawPayload) => {
+    if (activePromote) {
+      return { success: false, error: 'Публикация уже выполняется' };
+    }
+
+    const token = getWebToken();
+    if (!token) return { success: false, error: 'Не авторизован' };
+
+    const payload = (rawPayload && typeof rawPayload === 'object')
+      ? rawPayload
+      : { packId: rawPayload };
+
+    const {
+      packId,
+      officialId,
+      packName,
+      version,
+      description,
+      skipUnchanged = true
+    } = payload;
+
+    const controller = new AbortController();
+    const signal = controller.signal;
+    activePromote = { controller };
+
+    const emitPromote = (data) => {
+      try {
+        event.sender.send('promote-progress', data);
+      } catch {}
+    };
+
+    const throwIfAborted = () => {
+      if (signal.aborted) {
+        emitPromote({ stage: 'canceling', current: 0, total: 0, percent: 0, text: 'Отмена публикации...' });
+        const abortErr = new Error('ABORTED');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+    };
+
+    try {
+      const pack = resolvePackArg(packId);
+      if (!pack || !pack.clientDir) {
+        return { success: false, error: 'Локальная сборка не найдена' };
+      }
+
+      const clientPath = resolveClientPath(pack.clientDir);
+      if (!fs.existsSync(clientPath)) {
+        return { success: false, error: 'Директория сборки не найдена' };
+      }
+
+      const cleanId = String(officialId || pack.id || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '');
+      if (!cleanId) {
+        return { success: false, error: 'Некорректный ID официальной сборки (допустимы a-z, 0-9, -, _)' };
+      }
+
+      const R2_PUBLIC_BASE = 'https://mc.diverlin.ru';
+      const modsKey = `DivLauncher/${cleanId}/mods.json`;
+      const filesManifestKey = `DivLauncher/${cleanId}/files.json`;
+      const modsJsonUrl = `${R2_PUBLIC_BASE}/${modsKey}`;
+      const filesManifestUrl = `${R2_PUBLIC_BASE}/${filesManifestKey}`;
+
+      // Stage 1: Scan local pack directory with forPromote: true
+      emitPromote({
+        stage: 'scanning',
+        current: 0,
+        total: 0,
+        percent: 2,
+        text: 'Сканирование файлов сборки...'
+      });
+
+      const localFiles = [];
+      const promoteFilterOpts = { forPromote: true };
+
+      function walkPack(currentDir, relPrefix) {
+        throwIfAborted();
+        const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+        for (const entry of entries) {
+          const fullPath = path.join(currentDir, entry.name);
+          const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) {
+            if (shouldPruneDir(relPosix, promoteFilterOpts)) continue;
+            walkPack(fullPath, relPosix);
+          } else if (entry.isFile()) {
+            if (shouldExcludeFile(relPosix, promoteFilterOpts)) continue;
+            let normRel;
+            try {
+              normRel = normalizeRelPath(relPosix);
+            } catch {
+              continue;
+            }
+            if (isBlockedPath(normRel)) continue;
+            try {
+              const stat = fs.statSync(fullPath);
+              localFiles.push({
+                absPath: fullPath,
+                relPath: normRel,
+                size: stat.size
+              });
+            } catch {}
+          }
+        }
+      }
+
+      walkPack(clientPath, '');
+
+      // Compute SHA-256 for each scanned file
+      for (let i = 0; i < localFiles.length; i++) {
+        throwIfAborted();
+        const f = localFiles[i];
+        f.sha256 = await computeFileSha256(f.absPath);
+        if (i % 5 === 0 || i === localFiles.length - 1) {
+          const pct = Math.min(18, Math.round(2 + ((i + 1) / Math.max(1, localFiles.length)) * 16));
+          emitPromote({
+            stage: 'scanning',
+            current: i + 1,
+            total: localFiles.length,
+            percent: pct,
+            currentFile: f.relPath,
+            text: `Хэширование файлов (${i + 1}/${localFiles.length})...`
+          });
+        }
+      }
+
+      // Stage 2: Check remote files.json for incremental skipUnchanged
+      const remoteByPath = new Map();
+      if (skipUnchanged !== false) {
+        throwIfAborted();
+        emitPromote({
+          stage: 'checking_remote',
+          current: 0,
+          total: localFiles.length,
+          percent: 20,
+          text: 'Проверка существующих файлов на R2...'
+        });
+
+        let remoteManifest = null;
+        try {
+          const resp = await axios.get(`${AUTH_SERVER}/api/admin/r2/files-manifest`, {
+            params: { url: filesManifestUrl },
+            headers: { Authorization: `Bearer ${token}` },
+            timeout: 15000,
+            signal
+          });
+          if (resp.data && resp.data.manifest && Array.isArray(resp.data.manifest.files)) {
+            remoteManifest = resp.data.manifest;
+          }
+        } catch (err) {
+          if (signal.aborted || isAbortError(err)) throw err;
+          // Fallback direct public GET
+          try {
+            const directResp = await axios.get(`${filesManifestUrl}?t=${Date.now()}`, { timeout: 10000, signal });
+            if (directResp.data && Array.isArray(directResp.data.files)) {
+              remoteManifest = directResp.data;
+            }
+          } catch (directErr) {
+            if (signal.aborted || isAbortError(directErr)) throw directErr;
+          }
+        }
+
+        if (remoteManifest && Array.isArray(remoteManifest.files)) {
+          for (const rf of remoteManifest.files) {
+            if (rf && rf.path && rf.sha256 && rf.url) {
+              try {
+                const norm = normalizeRelPath(rf.path);
+                remoteByPath.set(norm, rf);
+              } catch {}
+            }
+          }
+        }
+      }
+
+      const reusedEntries = [];
+      const toUpload = [];
+      for (const f of localFiles) {
+        const remote = remoteByPath.get(f.relPath);
+        if (remote && String(remote.sha256).toLowerCase() === f.sha256.toLowerCase() && remote.url) {
+          reusedEntries.push({
+            path: f.relPath,
+            url: remote.url,
+            sha256: f.sha256,
+            size: f.size,
+            policy: remote.policy || inferDefaultPolicy(f.relPath),
+            side: remote.side || inferDefaultSide(f.relPath)
+          });
+        } else {
+          toUpload.push(f);
+        }
+      }
+
+      // Stage 3: Upload local UI media assets (bgImage, bgVideo, icon, logo)
+      throwIfAborted();
+      emitPromote({
+        stage: 'uploading_assets',
+        current: 0,
+        total: 4,
+        percent: 23,
+        skippedCount: reusedEntries.length,
+        text: 'Проверка и загрузка медиа-ресурсов...'
+      });
+
+      const resolvedMedia = {
+        bgImage: pack.bgImage || '',
+        bgVideo: pack.bgVideo || '',
+        icon: pack.icon || '',
+        logo: pack.logo || ''
+      };
+
+      const mediaProps = PACK_MEDIA_PROPS;
+      for (let mIdx = 0; mIdx < mediaProps.length; mIdx++) {
+        throwIfAborted();
+        const prop = mediaProps[mIdx];
+        const rawVal = resolvedMedia[prop];
+        if (!rawVal || typeof rawVal !== 'string' || !rawVal.trim()) continue;
+        if (isRemoteOrInlineAsset(rawVal)) {
+          continue;
+        }
+        const localAssetPath = resolveLocalAssetPath(rawVal, clientPath);
+        if (!localAssetPath) {
+          sysLog(`[promote-pack-to-r2] Local media asset for "${prop}" not found: ${rawVal}`);
+          resolvedMedia[prop] = '';
+          continue;
+        }
+        const shortHash = (await computeFileSha256(localAssetPath)).slice(0, 10);
+        const ext = (path.extname(localAssetPath) || '.bin').toLowerCase().replace(/[^a-z0-9.]/g, '') || '.bin';
+        const safeRemoteFileName = `${prop}-${shortHash}${ext}`;
+        const assetRemoteKey = `DivLauncher/${cleanId}/assets/${safeRemoteFileName}`;
+        emitPromote({
+          stage: 'uploading_assets',
+          current: mIdx + 1,
+          total: mediaProps.length,
+          percent: 23 + Math.round(((mIdx + 1) / mediaProps.length) * 5),
+          currentFile: `assets/${path.basename(localAssetPath)}`,
+          skippedCount: reusedEntries.length,
+          text: `Загрузка медиа: ${path.basename(localAssetPath)}`
+        });
+        const uploadedUrl = await uploadFileToR2WithFallback(localAssetPath, assetRemoteKey, token, { signal, retries: 2 });
+        sysLog(`[promote-pack-to-r2] Uploaded "${prop}" (${localAssetPath}) -> ${uploadedUrl}`);
+        resolvedMedia[prop] = uploadedUrl;
+      }
+
+      // Stage 4: Upload changed/new files with concurrency 4
+      throwIfAborted();
+      const uploadedEntries = [];
+      const failed = [];
+      let completedUploads = 0;
+      const totalUploads = toUpload.length;
+
+      if (totalUploads > 0) {
+        emitPromote({
+          stage: 'uploading_files',
+          current: 0,
+          total: totalUploads,
+          percent: 28,
+          skippedCount: reusedEntries.length,
+          text: `Загрузка файлов (0/${totalUploads})...`
+        });
+
+        await runWithConcurrency(toUpload, 4, async (fileItem) => {
+          throwIfAborted();
+          const lower = fileItem.relPath.toLowerCase();
+          const isTopLevelModJar = lower.startsWith('mods/') && !lower.slice('mods/'.length).includes('/') && lower.endsWith('.jar');
+          const remoteKey = isTopLevelModJar
+            ? `DivLauncher/${cleanId}/mods/${path.posix.basename(fileItem.relPath)}`
+            : `DivLauncher/${cleanId}/files/${fileItem.relPath}`;
+
+          try {
+            const publicUrl = await uploadFileToR2WithFallback(fileItem.absPath, remoteKey, token, { signal, retries: 2 });
+            uploadedEntries.push({
+              path: fileItem.relPath,
+              url: publicUrl,
+              sha256: fileItem.sha256,
+              size: fileItem.size,
+              policy: inferDefaultPolicy(fileItem.relPath),
+              side: inferDefaultSide(fileItem.relPath)
+            });
+          } catch (uploadErr) {
+            if (signal.aborted || isAbortError(uploadErr)) throw uploadErr;
+            failed.push({
+              path: fileItem.relPath,
+              error: uploadErr.response?.data?.error || uploadErr.message
+            });
+          } finally {
+            completedUploads++;
+            const pct = Math.min(88, Math.round(28 + (completedUploads / totalUploads) * 60));
+            emitPromote({
+              stage: 'uploading_files',
+              current: completedUploads,
+              total: totalUploads,
+              percent: pct,
+              currentFile: fileItem.relPath,
+              skippedCount: reusedEntries.length,
+              text: `Загрузка файлов (${completedUploads}/${totalUploads}): ${path.posix.basename(fileItem.relPath)}`
+            });
+          }
+        }, signal);
+      }
+
+      throwIfAborted();
+
+      if (failed.length > 0) {
+        const preview = failed.slice(0, 3).map(f => f.path).join(', ');
+        return {
+          success: false,
+          failed,
+          error: `Не удалось загрузить ${failed.length} файл(ов): ${preview}. Манифесты не изменены.`
+        };
+      }
+
+      // Stage 5: Save mods.json and files.json
+      emitPromote({
+        stage: 'saving_manifests',
+        current: 0,
+        total: 2,
+        percent: 90,
+        skippedCount: reusedEntries.length,
+        text: 'Сохранение mods.json и files.json...'
+      });
+
+      const allEntries = [...reusedEntries, ...uploadedEntries].sort((a, b) => a.path.localeCompare(b.path));
+      const modsUrls = allEntries
+        .filter((e) => {
+          const lower = e.path.toLowerCase();
+          return lower.startsWith('mods/') && !lower.slice('mods/'.length).includes('/') && lower.endsWith('.jar');
+        })
+        .map((e) => e.url);
+
+      const filesManifest = {
+        version: 1,
+        files: allEntries.map((e) => ({
+          path: e.path,
+          url: e.url,
+          sha256: e.sha256,
+          size: e.size,
+          policy: e.policy || inferDefaultPolicy(e.path),
+          side: e.side || inferDefaultSide(e.path)
+        }))
+      };
+
+      // Save mods.json
+      try {
+        await axios.put(`${AUTH_SERVER}/api/admin/r2/mods-json`, modsUrls, {
+          params: { key: modsKey },
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          signal
+        });
+      } catch (err) {
+        if (signal.aborted || isAbortError(err)) throw err;
+        await uploadBufferToR2WithFallback(Buffer.from(JSON.stringify(modsUrls, null, 2), 'utf8'), modsKey, 'application/json', token, { signal });
+      }
+
+      throwIfAborted();
+      emitPromote({
+        stage: 'saving_manifests',
+        current: 1,
+        total: 2,
+        percent: 93,
+        skippedCount: reusedEntries.length,
+        text: 'Сохранение files.json...'
+      });
+
+      // Save files.json
+      try {
+        await axios.put(
+          `${AUTH_SERVER}/api/admin/r2/files-manifest`,
+          { key: filesManifestKey, url: filesManifestUrl, manifest: filesManifest },
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            },
+            signal
+          }
+        );
+      } catch (err) {
+        if (signal.aborted || isAbortError(err)) throw err;
+        if (err.response?.status === 404) {
+          await uploadBufferToR2WithFallback(Buffer.from(JSON.stringify(filesManifest, null, 2), 'utf8'), filesManifestKey, 'application/json', token, { signal });
+        } else {
+          throw err;
+        }
+      }
+
+      // Stage 6: Update DivLauncher/modpacks.json catalog
+      throwIfAborted();
+      emitPromote({
+        stage: 'updating_catalog',
+        current: 0,
+        total: 1,
+        percent: 96,
+        skippedCount: reusedEntries.length,
+        text: 'Обновление каталога официальных сборок...'
+      });
+
+      let currentPacks = [];
+      try {
+        const listResp = await axios.get(`${AUTH_SERVER}/api/admin/r2/mods-json`, {
+          params: { key: 'DivLauncher/modpacks.json' },
+          headers: { Authorization: `Bearer ${token}` },
+          signal
+        });
+        if (Array.isArray(listResp.data)) {
+          currentPacks = listResp.data;
+        }
+      } catch (err) {
+        if (signal.aborted || isAbortError(err)) throw err;
+      }
+
+      const existingIdx = currentPacks.findIndex(p => p.id === cleanId);
+      const existingEntry = existingIdx > -1 ? currentPacks[existingIdx] : {};
+
+      const officialEntry = {
+        ...existingEntry,
+        id: cleanId,
+        name: (packName || pack.name || cleanId).trim(),
+        titleColor: pack.titleColor || existingEntry.titleColor || '#ffffff',
+        mcVersion: pack.mcVersion,
+        loaderType: pack.loaderType,
+        loaderVersion: pack.loaderVersion || existingEntry.loaderVersion || 'latest',
+        packVersion: version || pack.packVersion || existingEntry.packVersion || '1.0.0',
+        clientDir: existingEntry.clientDir || `.${cleanId}-client`,
+        serverDir: existingEntry.serverDir || `.${cleanId}-server`,
+        bgImage: resolvedMedia.bgImage || existingEntry.bgImage || '',
+        bgVideo: resolvedMedia.bgVideo || existingEntry.bgVideo || '',
+        icon: resolvedMedia.icon || existingEntry.icon || 'fa-solid fa-cube',
+        logo: resolvedMedia.logo || existingEntry.logo || '',
+        useZip: false,
+        packZipUrl: '',
+        modsJsonUrl,
+        filesManifestUrl
+      };
+
+      if (description !== undefined && String(description).trim()) {
+        officialEntry.description = String(description).trim();
+      } else if (pack.description) {
+        officialEntry.description = pack.description;
+      }
+      if (pack.installerUrl) officialEntry.installerUrl = pack.installerUrl;
+      if (pack.installerName) officialEntry.installerName = pack.installerName;
+      if (pack.forgeUrl) officialEntry.forgeUrl = pack.forgeUrl;
+      if (pack.forgeInstallerName) officialEntry.forgeInstallerName = pack.forgeInstallerName;
+
+      if (existingIdx > -1) {
+        currentPacks[existingIdx] = officialEntry;
+      } else {
+        currentPacks.push(officialEntry);
+      }
+
+      await axios.put(`${AUTH_SERVER}/api/admin/r2/mods-json`, currentPacks, {
+        params: { key: 'DivLauncher/modpacks.json' },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        signal
+      });
+
+      emitPromote({
+        stage: 'updating_catalog',
+        current: 1,
+        total: 1,
+        percent: 100,
+        skippedCount: reusedEntries.length,
+        text: 'Сборка успешно опубликована!'
+      });
+
+      return {
+        success: true,
+        officialId: cleanId,
+        uploadedCount: uploadedEntries.length,
+        skippedCount: reusedEntries.length,
+        modsCount: modsUrls.length,
+        filesCount: allEntries.length,
+        officialEntry
+      };
+    } catch (err) {
+      if (signal.aborted || isAbortError(err)) {
+        return { success: false, canceled: true, error: 'Отменено' };
+      }
+      sysLog(`[promote-pack-to-r2] error: ${err.message}`);
+      return { success: false, error: err.response?.data?.message || err.response?.data?.error || err.message };
+    } finally {
+      activePromote = null;
+    }
+  });
 
 };

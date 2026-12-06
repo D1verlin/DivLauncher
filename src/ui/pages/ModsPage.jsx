@@ -29,12 +29,27 @@ const SORT_OPTIONS = [
   { id: 'name', nameKey: 'mods_sort_alpha', icon: 'fa-arrow-down-a-z' },
 ];
 
-export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }) {
+export default function ModsPage({ currentPack, onBack, showConfirm, showAlert, initialProjectType }) {
   const { lang, t } = useTranslation();
   const isRu = lang === 'ru';
 
-  const [source, setSource] = useState('curse'); // 'curse' | 'modrinth'
-  const [projectType, setProjectType] = useState('mod'); // 'mod' | 'resourcepack' | 'shader'
+  const [source, setSource] = useState(() =>
+    initialProjectType === 'resourcepack' || initialProjectType === 'shader' ? 'modrinth' : 'curse'
+  ); // 'curse' | 'modrinth'
+  const [projectType, setProjectType] = useState(() =>
+    initialProjectType && ['mod', 'resourcepack', 'shader'].includes(initialProjectType)
+      ? initialProjectType
+      : 'mod'
+  ); // 'mod' | 'resourcepack' | 'shader'
+
+  useEffect(() => {
+    if (initialProjectType && ['mod', 'resourcepack', 'shader'].includes(initialProjectType)) {
+      setProjectType(initialProjectType);
+      if (initialProjectType === 'resourcepack' || initialProjectType === 'shader') {
+        setSource('modrinth');
+      }
+    }
+  }, [initialProjectType]);
 
   const [mods, setMods] = useState([]);
   const [installedMods, setInstalledMods] = useState([]);
@@ -142,7 +157,7 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
   }, [lang]);
 
   const searchMods = useCallback(async (isLoadMore = false) => {
-    if (!loader || !currentPack) return;
+    if (!currentPack || (projectType === 'mod' && !loader)) return;
     setLoading(true);
     setError('');
 
@@ -199,7 +214,7 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
       } else {
         res = await window.electronAPI.searchModrinth(selectedPublisher ? '' : queryStr, {
           mcVersion: currentPack.mcVersion,
-          loader,
+          loader: projectType === 'mod' ? loader : null,
           category: selectedPublisher ? '' : activeCategory,
           limit: 12,
           offset,
@@ -298,9 +313,11 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
         delete map[mod.id];
         saveInstalledMap(map);
       } else {
+        const effectiveType = mod?.project_type || projectType;
+        const modrinthLoaders = effectiveType === 'mod' && loader ? [loader] : [];
         const res = source === 'curse'
-          ? await window.electronAPI.getCurseVersions(mod.id, [loader], [currentPack.mcVersion])
-          : await window.electronAPI.getModrinthVersions(mod.id, [loader], [currentPack.mcVersion]);
+          ? await window.electronAPI.getCurseVersions(mod.id, loader ? [loader] : [], [currentPack.mcVersion])
+          : await window.electronAPI.getModrinthVersions(mod.id, modrinthLoaders, [currentPack.mcVersion]);
         if (!res.success) throw new Error(res.error || t('mods_no_versions'));
 
         const versions = res.data;
@@ -383,13 +400,15 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
     setTranslatingBody(false);
 
     try {
+      const effectiveType = mod?.project_type || projectType;
+      const modrinthLoaders = effectiveType === 'mod' && loader ? [loader] : [];
       const [projRes, versionsRes] = await Promise.all([
         activeSource === 'curse'
           ? window.electronAPI.getCurseProject(mod.id)
           : window.electronAPI.getModrinthProject(mod.id),
         activeSource === 'curse'
-          ? window.electronAPI.getCurseVersions(mod.id, [loader], [currentPack.mcVersion])
-          : window.electronAPI.getModrinthVersions(mod.id, [loader], [currentPack.mcVersion]),
+          ? window.electronAPI.getCurseVersions(mod.id, loader ? [loader] : [], [currentPack.mcVersion])
+          : window.electronAPI.getModrinthVersions(mod.id, modrinthLoaders, [currentPack.mcVersion]),
       ]);
 
       if (!projRes.success) {
@@ -599,7 +618,7 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
     return String(dl);
   };
 
-  if (!loader) {
+  if (!loader && projectType === 'mod') {
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', width: '100%' }} className="tab-enter">
         <GlassPanel variant="elevated" padding="32px" style={{ maxWidth: '460px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '14px' }}>
@@ -611,12 +630,34 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
           </h2>
           <p style={{ color: 'var(--dv-text-secondary)', fontSize: '13px', lineHeight: 1.55, margin: 0 }}>
             {isRu
-              ? 'Vanilla-сборки не поддерживают модификации. Выберите или создайте сборку на базе Fabric, Forge или NeoForge.'
-              : 'Vanilla modpacks do not support modifications. Select or create a Fabric, Forge or NeoForge pack.'}
+              ? 'Vanilla-сборки не поддерживают модификации, но вы можете устанавливать ресурс-паки и шейдеры.'
+              : 'Vanilla modpacks do not support mods, but you can still install resource packs and shaders.'}
           </p>
-          <DvButton variant="primary" icon="fa-arrow-left" onClick={onBack}>
-            {isRu ? 'Вернуться к сборке' : 'Return to pack'}
-          </DvButton>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
+            <DvButton
+              variant="secondary"
+              icon="fa-palette"
+              onClick={() => {
+                setSource('modrinth');
+                setProjectType('resourcepack');
+              }}
+            >
+              {t('mods_type_rp')}
+            </DvButton>
+            <DvButton
+              variant="secondary"
+              icon="fa-wand-magic-sparkles"
+              onClick={() => {
+                setSource('modrinth');
+                setProjectType('shader');
+              }}
+            >
+              {t('mods_type_shaders')}
+            </DvButton>
+            <DvButton variant="primary" icon="fa-arrow-left" onClick={onBack}>
+              {isRu ? 'Вернуться к сборке' : 'Return to pack'}
+            </DvButton>
+          </div>
         </GlassPanel>
       </div>
     );
@@ -1088,7 +1129,7 @@ export default function ModsPage({ currentPack, onBack, showConfirm, showAlert }
             title={pageTitle}
             subtitle={
               <span className="dl-mono">
-                {currentPack?.name} · {loader} {currentPack?.mcVersion} · {t('mods_installed')}: {installedMods.length}
+                {currentPack?.name} · {loader || 'Vanilla'} {currentPack?.mcVersion} · {t('mods_installed')}: {installedMods.length}
               </span>
             }
             actions={

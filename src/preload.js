@@ -28,7 +28,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       'update-available', 'update-progress', 'update-downloaded', 'update-not-available',
       'server-log', 'server-status', 'server-players',
       'r2-upload-progress', 'download-progress', 'update-done',
-      'launch-progress', 'launch-error', 'launch-closed', 'import-progress', 'export-progress'
+      'launch-progress', 'launch-error', 'launch-closed', 'import-progress', 'export-progress',
+      'integrity-progress', 'promote-progress'
     ];
     if (ALLOWED_CHANNELS.includes(channel)) {
       ipcRenderer.removeAllListeners(channel);
@@ -96,12 +97,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   importCustomPack: () => ipcRenderer.invoke('import-custom-pack'),
   exportCustomPack: (id) => ipcRenderer.invoke('export-custom-pack', id),
   importPackExtended: (type, customMetadata) => ipcRenderer.invoke('import-pack-extended', type, customMetadata),
-  exportPackExtended: (pack) => ipcRenderer.invoke('export-pack-extended', pack),
+  scanExportPack: (packOrId) => ipcRenderer.invoke('scan-export-pack', packOrId),
+  exportPackExtended: (packOrId, options) => ipcRenderer.invoke('export-pack-extended', packOrId, options),
+  cancelExport: () => ipcRenderer.invoke('cancel-export'),
+  cancelImport: () => ipcRenderer.invoke('cancel-import'),
   onImportProgress: (callback) => {
-    ipcRenderer.on('import-progress', (event, data) => callback(data));
+    const handler = (event, data) => callback(data);
+    ipcRenderer.on('import-progress', handler);
+    return () => ipcRenderer.removeListener('import-progress', handler);
   },
   onExportProgress: (callback) => {
-    ipcRenderer.on('export-progress', (event, data) => callback(data));
+    const handler = (event, data) => callback(data);
+    ipcRenderer.on('export-progress', handler);
+    return () => ipcRenderer.removeListener('export-progress', handler);
   },
 
   deleteCustomPack: (id) => ipcRenderer.invoke('delete-custom-pack', id),
@@ -129,6 +137,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   r2UploadFile:    (key, filePath) => ipcRenderer.invoke('r2-upload-file', key, filePath),
   r2SelectMultipleFiles: () => ipcRenderer.invoke('r2-select-multiple-files'),
   r2DeleteFile:    (key) => ipcRenderer.invoke('r2-delete-file', key),
+  r2DeletePackFiles: (pack) => ipcRenderer.invoke('r2-delete-pack-files', pack),
   r2GetModsJson:   (key) => ipcRenderer.invoke('r2-get-mods-json', key),
   r2SaveModsJson:  (key, content) => ipcRenderer.invoke('r2-save-mods-json', key, content),
   onR2UploadProgress: (callback) => ipcRenderer.on('r2-upload-progress', callback),
@@ -147,6 +156,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // --- BUILDS DIRECTORY & PATH SELECTION ---
   selectFolder: () => ipcRenderer.invoke('select-folder'),
+  selectFile: (filters) => ipcRenderer.invoke('select-file', filters),
   getBuildsDir: () => ipcRenderer.invoke('get-builds-dir'),
   getDefaultBuildsDir: () => ipcRenderer.invoke('get-default-builds-dir'),
   setBuildsDir: (dir) => ipcRenderer.invoke('set-builds-dir', dir),
@@ -154,6 +164,51 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // --- AUTH TOKEN (для before-quit offline статус) ---
   setAuthToken: (token) => ipcRenderer.send('set-auth-token', token),
 
-  // --- PROMOTE PACK TO R2 via mods.json ---
-  promotePackToR2: (packId) => ipcRenderer.invoke('promote-pack-to-r2', packId),
+  // --- PROMOTE PACK TO R2 (FILE-BASED) ---
+  promotePackToR2: (payload) => ipcRenderer.invoke('promote-pack-to-r2', payload),
+  cancelPromote: () => ipcRenderer.invoke('cancel-promote'),
+  onPromoteProgress: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('promote-progress', handler);
+    return () => ipcRenderer.removeListener('promote-progress', handler);
+  },
+  r2EnsurePackManifests: (payload) => ipcRenderer.invoke('r2-ensure-pack-manifests', payload),
+
+  // --- PACK INTEGRITY, MAINTENANCE & FILES MANIFEST ---
+  checkPackIntegrity: (pack) => ipcRenderer.invoke('check-pack-integrity', pack),
+  repairPackIntegrity: (pack, options) => ipcRenderer.invoke('repair-pack-integrity', pack, options),
+  onIntegrityProgress: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('integrity-progress', handler);
+    return () => ipcRenderer.removeListener('integrity-progress', handler);
+  },
+  getPackDiskUsage: (clientDir) => ipcRenderer.invoke('get-pack-disk-usage', clientDir),
+  clearPackLogs: (clientDir) => ipcRenderer.invoke('clear-pack-logs', clientDir),
+  backupPackSaves: (clientDir, packName) => ipcRenderer.invoke('backup-pack-saves', clientDir, packName),
+  importPackAsset: (clientDir, projectType) => ipcRenderer.invoke('import-pack-asset', clientDir, projectType),
+  openPackSubfolder: (clientDir, subfolder) => ipcRenderer.invoke('open-pack-subfolder', clientDir, subfolder),
+  r2GetFilesManifest: (tokenOrOpts, manifestUrl) => {
+    const payload = (tokenOrOpts && typeof tokenOrOpts === 'object')
+      ? tokenOrOpts
+      : { token: tokenOrOpts, manifestUrl };
+    return ipcRenderer.invoke('r2-get-files-manifest', payload);
+  },
+  r2SaveFilesManifest: (tokenOrOpts, manifestUrl, manifest) => {
+    const payload = (tokenOrOpts && typeof tokenOrOpts === 'object')
+      ? tokenOrOpts
+      : { token: tokenOrOpts, manifestUrl, manifest };
+    return ipcRenderer.invoke('r2-save-files-manifest', payload);
+  },
+  r2SelectPackFiles: (modeOrOpts) => {
+    const payload = (modeOrOpts && typeof modeOrOpts === 'object')
+      ? modeOrOpts
+      : { mode: modeOrOpts };
+    return ipcRenderer.invoke('r2-select-pack-files', payload);
+  },
+  r2UploadPackFiles: (tokenOrOpts, basePrefix, files) => {
+    const payload = (tokenOrOpts && typeof tokenOrOpts === 'object')
+      ? tokenOrOpts
+      : { token: tokenOrOpts, basePrefix, files };
+    return ipcRenderer.invoke('r2-upload-pack-files', payload);
+  },
 });

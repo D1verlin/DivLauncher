@@ -67,6 +67,7 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
   const [useZip, setUseZip] = useState(false);
   const [packZipUrl, setPackZipUrl] = useState('');
   const [modsJsonUrl, setModsJsonUrl] = useState('');
+  const [filesManifestUrl, setFilesManifestUrl] = useState('');
 
   const [serverLoaderType, setServerLoaderType] = useState('none');
   const [serverLoaderUrl, setServerLoaderUrl] = useState('');
@@ -83,6 +84,7 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
   const [versions, setVersions] = useState([]);
   const [promos, setPromos] = useState({});
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [loadingServerLoader, setLoadingServerLoader] = useState(false);
 
   const cleanId = packId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
@@ -179,6 +181,7 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
       const domain = getPublicBaseUrl();
       if (!useZip) {
         setModsJsonUrl(`${domain}/DivLauncher/${cleanId}/mods.json`);
+        setFilesManifestUrl(`${domain}/DivLauncher/${cleanId}/files.json`);
       } else {
         setPackZipUrl(`${domain}/DivLauncher/${cleanId}/${cleanId}_V100.zip`);
       }
@@ -320,6 +323,7 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
     setUseZip(!!pack.useZip);
     setPackZipUrl(pack.packZipUrl || '');
     setModsJsonUrl(pack.modsJsonUrl || '');
+    setFilesManifestUrl(pack.filesManifestUrl || '');
     setServerLoaderType(pack.serverLoaderType || 'none');
     setServerLoaderUrl(pack.serverLoaderUrl || '');
     setServerLoaderName(pack.serverLoaderName || '');
@@ -349,6 +353,7 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
     setUseZip(false);
     setPackZipUrl('');
     setModsJsonUrl('');
+    setFilesManifestUrl('');
     setServerLoaderType('none');
     setServerLoaderUrl('');
     setServerLoaderName('');
@@ -390,8 +395,10 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
     if (useZip) {
       packObj.packZipUrl = packZipUrl.trim() || undefined;
       packObj.modsJsonUrl = '';
+      packObj.filesManifestUrl = undefined;
     } else {
-      packObj.modsJsonUrl = modsJsonUrl.trim() || `https://mc.diverlin.ru/DivLauncher/${cleanId}/mods.json`;
+      packObj.modsJsonUrl = modsJsonUrl.trim() || `${getPublicBaseUrl()}/DivLauncher/${cleanId}/mods.json`;
+      packObj.filesManifestUrl = filesManifestUrl.trim() || undefined;
       packObj.packZipUrl = '';
     }
 
@@ -424,15 +431,43 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
         return;
       }
 
-      if (isNew && !useZip) {
-        const modsKey = `DivLauncher/${cleanId}/mods.json`;
-        const modsCheck = await window.electronAPI.r2GetModsJson(modsKey);
-        if (!modsCheck.success) {
-          await window.electronAPI.r2SaveModsJson(modsKey, []);
+      let manifestWarning = '';
+      let createdFiles = [];
+      if (!useZip) {
+        try {
+          const ensureRes = await window.electronAPI.r2EnsurePackManifests({
+            packId: cleanId,
+            modsJsonUrl: packObj.modsJsonUrl,
+            filesManifestUrl: packObj.filesManifestUrl,
+          });
+          if (!ensureRes || !ensureRes.success) {
+            manifestWarning = ensureRes?.error || (isRu ? 'Неизвестная ошибка при создании манифестов на R2' : 'Unknown error creating manifests on R2');
+          } else if (ensureRes.created) {
+            if (ensureRes.created.modsJson) createdFiles.push('mods.json');
+            if (ensureRes.created.filesJson) createdFiles.push('files.json');
+          }
+        } catch (ensureErr) {
+          manifestWarning = ensureErr.message || String(ensureErr);
         }
       }
 
-      alert(isRu ? 'Сборка успешно сохранена на R2!' : 'Pack successfully saved to R2!');
+      if (manifestWarning) {
+        alert(
+          isRu
+            ? `Сборка сохранена в modpacks.json, но не удалось автоматически создать файлы на R2: ${manifestWarning}`
+            : `Pack saved to modpacks.json, but failed to auto-create manifest files on R2: ${manifestWarning}`,
+          'error'
+        );
+      } else if (createdFiles.length > 0) {
+        alert(
+          isRu
+            ? `Сборка успешно сохранена на R2! Автоматически созданы: ${createdFiles.join(', ')}.`
+            : `Pack successfully saved to R2! Auto-created: ${createdFiles.join(', ')}.`,
+          'success'
+        );
+      } else {
+        alert(isRu ? 'Сборка успешно сохранена на R2!' : 'Pack successfully saved to R2!', 'success');
+      }
       setEditingPack(null);
       loadPacks();
       if (onModpacksUpdate) onModpacksUpdate();
@@ -447,19 +482,49 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
     const confirmed = await showConfirm(
       isRu ? 'Удалить сборку?' : 'Delete Pack?',
       isRu
-        ? `Удалить официальную сборку "${pack.name}" (ID: ${pack.id}) из списка? Файлы на R2 останутся.`
-        : `Remove official pack "${pack.name}" (ID: ${pack.id}) from the list? Files on R2 will remain.`
+        ? `Удалить официальную сборку "${pack.name}" (ID: ${pack.id}) из списка? Все файлы сборки на R2 также будут удалены.`
+        : `Remove official pack "${pack.name}" (ID: ${pack.id}) from the list? All pack files on R2 will also be deleted.`
     );
     if (!confirmed) return;
 
     try {
-      setLoading(true);
+      setDeleting(true);
       const listRes = await window.electronAPI.r2GetModsJson('DivLauncher/modpacks.json');
       if (listRes.success && Array.isArray(listRes.data)) {
         const newList = listRes.data.filter(p => p.id !== pack.id);
         const saveRes = await window.electronAPI.r2SaveModsJson('DivLauncher/modpacks.json', newList);
         if (saveRes.success) {
-          alert(isRu ? 'Сборка удалена!' : 'Pack deleted!');
+          let r2DeleteRes = null;
+          let r2DeleteError = '';
+          try {
+            if (typeof window.electronAPI?.r2DeletePackFiles === 'function') {
+              r2DeleteRes = await window.electronAPI.r2DeletePackFiles(pack);
+              if (!r2DeleteRes || !r2DeleteRes.success) {
+                r2DeleteError = r2DeleteRes?.error || (isRu ? 'Неизвестная ошибка при удалении файлов на R2' : 'Unknown error deleting files on R2');
+              }
+            } else {
+              r2DeleteError = isRu ? 'API удаления файлов R2 недоступен' : 'R2 file deletion API is unavailable';
+            }
+          } catch (r2Err) {
+            r2DeleteError = r2Err.message || String(r2Err);
+          }
+
+          if (r2DeleteError) {
+            alert(
+              isRu
+                ? `Сборка удалена из списка, но не удалось удалить файлы на R2: ${r2DeleteError}`
+                : `Pack removed from list, but failed to delete files on R2: ${r2DeleteError}`,
+              'error'
+            );
+          } else {
+            const count = typeof r2DeleteRes?.deletedCount === 'number' ? r2DeleteRes.deletedCount : 0;
+            alert(
+              isRu
+                ? `Сборка удалена! Удалено файлов на R2: ${count}.`
+                : `Pack deleted! Deleted R2 files: ${count}.`,
+              'success'
+            );
+          }
           loadPacks();
           if (onModpacksUpdate) onModpacksUpdate();
         } else {
@@ -471,7 +536,7 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
     } catch (err) {
       alert(err.message);
     } finally {
-      setLoading(false);
+      setDeleting(false);
     }
   };
 
@@ -491,15 +556,15 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
             </div>
           </div>
           <div style={{ display: 'flex', gap: '8px' }}>
-            <DvButton variant="primary" size="sm" icon="fa-plus" onClick={handleCreateClick}>
+            <DvButton variant="primary" size="sm" icon="fa-plus" disabled={loading || deleting} onClick={handleCreateClick}>
               {isRu ? 'Создать сборку' : 'Create Pack'}
             </DvButton>
             <DvIconButton
-              icon={loading ? 'fa-arrows-rotate fa-spin' : 'fa-arrows-rotate'}
+              icon={(loading || deleting) ? 'fa-arrows-rotate fa-spin' : 'fa-arrows-rotate'}
               label={isRu ? 'Обновить' : 'Refresh'}
               variant="secondary"
               size={34}
-              disabled={loading}
+              disabled={loading || deleting}
               onClick={loadPacks}
             />
           </div>
@@ -513,10 +578,14 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
         )}
 
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: '4px' }}>
-          {loading ? (
+          {(loading || deleting) ? (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', gap: '10px', color: 'var(--dv-text-secondary)' }}>
               <i className="fa-solid fa-circle-notch fa-spin" style={{ color: 'var(--dl-accent)' }} />
-              <span style={{ fontSize: '13px' }}>{isRu ? 'Загрузка сборок с R2...' : 'Loading packs from R2...'}</span>
+              <span style={{ fontSize: '13px' }}>
+                {deleting
+                  ? (isRu ? 'Удаление сборки и файлов на R2...' : 'Deleting pack and R2 files...')
+                  : (isRu ? 'Загрузка сборок с R2...' : 'Loading packs from R2...')}
+              </span>
             </div>
           ) : packs.length === 0 ? (
             <GlassPanel variant="glass" padding="32px" style={{ margin: '36px auto', maxWidth: '380px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', color: 'var(--dv-text-muted)' }}>
@@ -744,9 +813,23 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
                 </div>
 
                 {!useZip ? (
-                  <div>
-                    <label style={labelStyle}>{isRu ? 'Ссылка на mods.json на R2*' : 'Link to mods.json on R2*'}</label>
-                    <input type="text" placeholder="https://mc.diverlin.ru/.../mods.json" value={modsJsonUrl} onChange={e => setModsJsonUrl(e.target.value)} className="dl-mono" required={!useZip} />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    <div>
+                      <label style={labelStyle}>{isRu ? 'Ссылка на mods.json на R2*' : 'Link to mods.json on R2*'}</label>
+                      <input type="text" placeholder="https://mc.diverlin.ru/.../mods.json" value={modsJsonUrl} onChange={e => setModsJsonUrl(e.target.value)} className="dl-mono" required={!useZip} />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>{isRu ? 'Ссылка на files.json (манифест файлов сборки, опционально)' : 'Link to files.json (pack files manifest, optional)'}</label>
+                      <input type="text" placeholder="https://mc.diverlin.ru/<pack>/files.json" value={filesManifestUrl} onChange={e => setFilesManifestUrl(e.target.value)} className="dl-mono" />
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <i className="fa-solid fa-wand-magic-sparkles" style={{ color: 'var(--dl-accent)', fontSize: '11px' }} />
+                      <span>
+                        {isRu
+                          ? 'Отсутствующие файлы mods.json и files.json на R2 будут созданы автоматически при сохранении (существующие не перезаписываются).'
+                          : 'Missing mods.json and files.json files on R2 will be created automatically on save (existing files are never overwritten).'}
+                      </span>
+                    </div>
                   </div>
                 ) : (
                   <div style={{ display: 'flex', gap: '10px', alignItems: 'end' }}>

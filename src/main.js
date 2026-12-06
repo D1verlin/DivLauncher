@@ -1,3 +1,8 @@
+const fs = require('fs');
+try {
+  require('graceful-fs').gracefulify(fs);
+} catch (_) {}
+
 require('dotenv').config();
 const { app, BrowserWindow, ipcMain, protocol, net } = require('electron');
 
@@ -11,13 +16,14 @@ protocol.registerSchemesAsPrivileged([
 
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
-const fs = require('fs');
 const axios = require('axios');
 axios.defaults.proxy = false;
 const AdmZip = require('adm-zip');
 
 const setupClient = require('./core/client');
 const setupServer = require('./core/server');
+const { resolveClientPath } = require('./core/buildsConfig');
+const { normalizeRelPath, safeResolvePath } = require('./core/packSync');
 const { initDiscord, setIdleStatus, setPlayingStatus } = require('./core/discord');
 
 let mainWindow;
@@ -260,8 +266,8 @@ ipcMain.on('update-pack', async (event, pack) => {
       throw new Error('В modpacks.json не указана ссылка (packZipUrl) на архив сборки!');
     }
 
-    // 2. Берем точный путь из твоего JSON (clientDir)
-    const rootPath = path.join(app.getPath('appData'), 'div-launcher', pack.clientDir);
+    // 2. Берем точный путь из твоего JSON (clientDir) через buildsConfig
+    const rootPath = resolveClientPath(pack.clientDir);
 
     if (!fs.existsSync(rootPath)) {
       fs.mkdirSync(rootPath, { recursive: true });
@@ -298,11 +304,30 @@ ipcMain.on('update-pack', async (event, pack) => {
       writer.on('error', reject);
     });
 
-    // Распаковка архива
+    // Распаковка архива (с сохранением пользовательских config/** и options.txt)
     event.reply('launch-progress', { stage: 'download_mods', percent: 99, detail: 'Распаковка файлов...' });
 
     const zip = new AdmZip(zipPath);
-    zip.extractAllTo(rootPath, true);
+    for (const entry of zip.getEntries()) {
+      if (entry.isDirectory) continue;
+      let relPosix;
+      try {
+        relPosix = normalizeRelPath(entry.entryName);
+      } catch {
+        continue;
+      }
+      const targetPath = safeResolvePath(rootPath, relPosix);
+      const lowerRel = relPosix.toLowerCase();
+      const isPreserved = lowerRel === 'options.txt' || lowerRel.startsWith('config/');
+      if (isPreserved && fs.existsSync(targetPath)) {
+        continue;
+      }
+      const parentDir = path.dirname(targetPath);
+      if (!fs.existsSync(parentDir)) {
+        fs.mkdirSync(parentDir, { recursive: true });
+      }
+      fs.writeFileSync(targetPath, entry.getData());
+    }
 
     fs.unlinkSync(zipPath);
 

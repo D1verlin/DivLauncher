@@ -14,6 +14,7 @@ import ImportExportPage from './pages/ImportExportPage';
 import OfficialBuildManagerPage from './pages/OfficialBuildManagerPage';
 import UpdatePage from './pages/UpdatePage';
 import ChatPage from './pages/ChatPage';
+import PackSettingsPage from './pages/PackSettingsPage';
 import InitialPathModal from './components/InitialPathModal';
 import PromotePackModal from './components/PromotePackModal';
 import {
@@ -95,9 +96,14 @@ export default function App() {
   const { lang, t } = useTranslation();
   const [isMaximized, setIsMaximized] = useState(false);
   const [currentPage, setCurrentPage] = useState('builds');
+  const [packSettingsTab, setPackSettingsTab] = useState('launch');
+  const [modsInitialProjectType, setModsInitialProjectType] = useState(null);
+  const [forceModsCatalog, setForceModsCatalog] = useState(false);
   const [viewedProfile, setViewedProfile] = useState(null);
   const [editingPack, setEditingPack] = useState(null);
   const [promotingPack, setPromotingPack] = useState(null);
+  const [importExportTab, setImportExportTab] = useState('import');
+  const [importExportPackId, setImportExportPackId] = useState('');
   const [modpacks, setModpacks] = useState([]);
   const [currentPack, setCurrentPack] = useState(null);
   const [loadingError, setLoadingError] = useState(null);
@@ -629,8 +635,9 @@ export default function App() {
     if (window.electronAPI && window.electronAPI.saveCustomPack) {
       const result = await window.electronAPI.saveCustomPack(newPack);
       if (result.success) {
-        localStorage.setItem('launcher_last_pack', newPack.id);
-        setCurrentPack(newPack);
+        const savedPack = result.pack || newPack;
+        localStorage.setItem('launcher_last_pack', savedPack.id);
+        setCurrentPack(savedPack);
         fetchModpacks();
         setServerLogs(lang === 'ru' ? `Сборка сохранена: ${newPack.name}...\n` : `Pack saved: ${newPack.name}...\n`);
         setEditingPack(null);
@@ -881,17 +888,20 @@ export default function App() {
               setCurrentPage('client');
             }}
             onDelete={handleDeleteCustomPack}
-            onExport={async (packId) => {
-              if (window.electronAPI?.exportCustomPack) {
-                const result = await window.electronAPI.exportCustomPack(packId);
-                if (!result.success) {
-                  showAlert(lang === 'ru' ? 'Ошибка экспорта' : 'Export Error', result.error || (lang === 'ru' ? 'Не удалось экспортировать сборку.' : 'Failed to export the pack.'));
-                }
-              }
+            onExport={(packId) => {
+              setImportExportTab('export');
+              setImportExportPackId(packId || '');
+              setCurrentPage('import-export');
             }}
             onPromote={(pack) => {
               setPromotingPack(pack);
               setCurrentPage('promote-pack');
+            }}
+            onOpenPackSettings={(pack, tab = 'launch') => {
+              setCurrentPack(pack);
+              localStorage.setItem('launcher_last_pack', pack.id);
+              setPackSettingsTab(tab);
+              setCurrentPage('pack-settings');
             }}
             onEdit={(pack) => {
               setEditingPack(pack);
@@ -902,6 +912,8 @@ export default function App() {
               setCurrentPage('create-pack');
             }}
             onImportClick={() => {
+              setImportExportTab('import');
+              setImportExportPackId('');
               setCurrentPage('import-export');
             }}
           />
@@ -912,6 +924,8 @@ export default function App() {
             onBack={() => setCurrentPage('builds')}
             modpacks={modpacks}
             fetchModpacks={fetchModpacks}
+            initialTab={importExportTab}
+            initialExportPackId={importExportPackId}
           />
         );
       case 'create-pack':
@@ -932,7 +946,15 @@ export default function App() {
         return (
           <ClientPage
             openSettings={() => setCurrentPage('settings')}
-            openMods={() => setCurrentPage('mods')}
+            openPackSettings={(tab = 'launch') => {
+              setPackSettingsTab(typeof tab === 'string' ? tab : 'launch');
+              setCurrentPage('pack-settings');
+            }}
+            openMods={() => {
+              setModsInitialProjectType(null);
+              setForceModsCatalog(false);
+              setCurrentPage('mods');
+            }}
             currentPack={currentPack}
             isPlaying={isPlaying}
             isLaunching={isLaunching}
@@ -955,8 +977,25 @@ export default function App() {
             onClearLaunchError={() => setLaunchError(null)}
           />
         );
+      case 'pack-settings':
+        return (
+          <PackSettingsPage
+            currentPack={currentPack}
+            initialTab={packSettingsTab}
+            isBusy={isLaunching || isUpdating}
+            isPlaying={isPlaying}
+            onBack={() => setCurrentPage('client')}
+            onOpenCatalog={(type) => {
+              setModsInitialProjectType(type || 'shader');
+              setForceModsCatalog(true);
+              setCurrentPage('mods');
+            }}
+            showConfirm={showConfirm}
+            showAlert={showAlert}
+          />
+        );
       case 'mods':
-        if (!currentPack.isCustom && profile && profile.is_admin === 1) {
+        if (!forceModsCatalog && !currentPack.isCustom && profile && profile.is_admin === 1) {
           return (
             <OfficialBuildManagerPage
               currentPack={currentPack}
@@ -964,7 +1003,20 @@ export default function App() {
             />
           );
         }
-        return <ModsPage currentPack={currentPack} onBack={() => setCurrentPage('client')} showConfirm={showConfirm} showAlert={showAlert} />;
+        return (
+          <ModsPage
+            currentPack={currentPack}
+            initialProjectType={modsInitialProjectType}
+            onBack={() => {
+              const fromCatalog = forceModsCatalog;
+              setForceModsCatalog(false);
+              setModsInitialProjectType(null);
+              setCurrentPage(fromCatalog ? 'pack-settings' : 'client');
+            }}
+            showConfirm={showConfirm}
+            showAlert={showAlert}
+          />
+        );
       case 'server':
         return <ServerPage logs={serverLogs} isRunning={isServerRunning} players={serverPlayers} currentPack={currentPack} onPackUpdate={handlePackUpdate} showConfirm={showConfirm} showAlert={showAlert} />;
       case 'users':
@@ -1026,6 +1078,8 @@ export default function App() {
             onModpacksUpdate={fetchModpacks}
             onManageMods={(pack) => {
               setCurrentPack(pack);
+              setForceModsCatalog(false);
+              setModsInitialProjectType(null);
               setCurrentPage('mods');
             }}
             badges={badges}
@@ -1040,7 +1094,7 @@ export default function App() {
   };
 
   const isBuildsActive = currentPage === 'builds' || currentPage === 'create-pack' || currentPage === 'import-export' || currentPage === 'promote-pack';
-  const isClientActive = currentPage === 'client' || currentPage === 'mods';
+  const isClientActive = currentPage === 'client' || currentPage === 'mods' || currentPage === 'pack-settings';
 
   const hasSecondaryGroup =
     (!profile?.isOffline && (menuConfig.users !== false || menuConfig.chat !== false)) ||

@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from '../utils/i18n';
 import { GlassPanel, DvButton, DvIconButton, DvTooltip, Divider, PackTitleText, getSavedPackTitleEffect } from '../components/dv';
+import { getEffectivePackSettings } from '../utils/packSettings';
+import { getSafeBgUrl } from '../utils/pathUtils';
 
 const formatPlaytime = (ms, t) => {
   const totalMins = Math.floor(ms / 60000);
@@ -13,6 +15,7 @@ const formatPlaytime = (ms, t) => {
 
 export default function ClientPage({
   openSettings,
+  openPackSettings,
   openMods,
   currentPack,
   isPlaying,
@@ -37,8 +40,7 @@ export default function ClientPage({
   const isRu = lang === 'ru';
 
   const [activeUsername, setActiveUsername] = useState(localStorage.getItem('launcher_username') || '');
-  const [ramSetting, setRamSetting] = useState(localStorage.getItem('launcher_ram') || '4');
-  const [netMode, setNetMode] = useState(localStorage.getItem('launcher_mode') || 'host');
+  const [effectiveSettings, setEffectiveSettings] = useState(() => getEffectivePackSettings(currentPack?.id));
   const [packTitleEffect, setPackTitleEffect] = useState(() => getSavedPackTitleEffect());
 
   const [stepperStage, setStepperStage] = useState('init');
@@ -48,13 +50,13 @@ export default function ClientPage({
 
   useEffect(() => {
     setLogoFailed(false);
+    setEffectiveSettings(getEffectivePackSettings(currentPack?.id));
   }, [currentPack?.id, currentPack?.logo]);
 
   useEffect(() => {
     const syncLocal = () => {
       setActiveUsername(localStorage.getItem('launcher_username') || '');
-      setRamSetting(localStorage.getItem('launcher_ram') || '4');
-      setNetMode(localStorage.getItem('launcher_mode') || 'host');
+      setEffectiveSettings(getEffectivePackSettings(currentPack?.id));
       setPackTitleEffect(getSavedPackTitleEffect());
     };
     window.addEventListener('storage', syncLocal);
@@ -63,7 +65,7 @@ export default function ClientPage({
       window.removeEventListener('storage', syncLocal);
       window.removeEventListener('settings-changed', syncLocal);
     };
-  }, []);
+  }, [currentPack?.id]);
 
   useEffect(() => {
     if (!status) return;
@@ -107,7 +109,12 @@ export default function ClientPage({
   const getLocalizedDetail = (detail) => {
     if (!detail) return '';
     let text = detail.replace(/^\[LOG\]/, '').trim();
-    if (text.includes('/') || text.includes('\\')) text = text.split(/[/\\]/).pop();
+    if (!text.includes(' ') && (text.includes('/') || text.includes('\\')) && !/^\d+\/\d+$/.test(text)) {
+      text = text.split(/[/\\]/).pop();
+    }
+    if (/^[0-9a-f]{40}$/i.test(text)) {
+      return isRu ? 'Загрузка ресурсов игры...' : 'Downloading game assets...';
+    }
     const lower = text.toLowerCase();
 
     if (lower.startsWith('мод ') || lower.startsWith('mod ')) {
@@ -116,7 +123,6 @@ export default function ClientPage({
         const count = match[1];
         let filename = match[2] || '';
         if (filename.includes('/') || filename.includes('\\')) filename = filename.split(/[/\\]/).pop();
-        if (filename.length > 18) filename = `${filename.substring(0, 15)}...`;
         return isRu ? `Загрузка: ${filename} (${count})` : `Downloading: ${filename} (${count})`;
       }
     }
@@ -126,7 +132,11 @@ export default function ClientPage({
     }
     if (lower.startsWith('classes')) {
       const match = text.match(/(\d+)\s*\/\s*(\d+)/);
-      if (match) return isRu ? `Классы игры: ${match[1]} / ${match[2]}` : `Game classes: ${match[1]} / ${match[2]}`;
+      if (match) return isRu ? `Библиотеки Minecraft: ${match[1]} / ${match[2]}` : `Minecraft libraries: ${match[1]} / ${match[2]}`;
+    }
+    if (lower.startsWith('assets-copy')) {
+      const match = text.match(/(\d+)\s*\/\s*(\d+)/);
+      if (match) return isRu ? `Подготовка ресурсов: ${match[1]} / ${match[2]}` : `Preparing assets: ${match[1]} / ${match[2]}`;
     }
     if (lower.startsWith('assets')) {
       const match = text.match(/(\d+)\s*\/\s*(\d+)/);
@@ -136,7 +146,7 @@ export default function ClientPage({
       const match = text.match(/(\d+)\s*\/\s*(\d+)/);
       if (match) return isRu ? `Нативные библиотеки: ${match[1]} / ${match[2]}` : `Native libraries: ${match[1]} / ${match[2]}`;
     }
-    if (text.length > 36) return `${text.substring(0, 33)}...`;
+    if (text.length > 120) return `${text.substring(0, 117)}...`;
     return text;
   };
 
@@ -163,16 +173,19 @@ export default function ClientPage({
       return;
     }
 
+    const effective = getEffectivePackSettings(currentPack.id);
     onLaunchGame(currentPack, {
       pack: currentPack,
       username: activeUsername,
-      ram: `${localStorage.getItem('launcher_ram') || '4'}G`,
-      playMode: localStorage.getItem('launcher_mode') || 'host',
-      serverIp: localStorage.getItem('launcher_server_ip') || '',
-      javaPath: localStorage.getItem('launcher_client_java') || '',
-      width: localStorage.getItem('launcher_win_width') || '1280',
-      height: localStorage.getItem('launcher_win_height') || '720',
-      fullscreen: localStorage.getItem('launcher_fullscreen') === 'true',
+      ram: `${effective.ram}G`,
+      minRam: `${effective.minRam}G`,
+      playMode: effective.playMode,
+      serverIp: effective.serverIp,
+      javaPath: effective.javaPath,
+      jvmArgs: effective.jvmArgs,
+      width: effective.width,
+      height: effective.height,
+      fullscreen: effective.fullscreen,
     });
   };
 
@@ -262,7 +275,7 @@ export default function ClientPage({
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
           {currentPack.logo && !logoFailed ? (
             <img
-              src={currentPack.logo}
+              src={getSafeBgUrl(currentPack.logo)}
               alt={currentPack.name}
               onError={() => setLogoFailed(true)}
               style={{
@@ -285,7 +298,7 @@ export default function ClientPage({
               />
             ) : (
               <img
-                src={currentPack.icon}
+                src={getSafeBgUrl(currentPack.icon)}
                 alt=""
                 style={{
                   width: '36px',
@@ -412,14 +425,14 @@ export default function ClientPage({
               />
             </DvTooltip>
 
-            <DvTooltip text={t('tab_settings')} placement="top">
+            <DvTooltip text={t('pack_settings_title')} placement="top">
               <DvIconButton
                 icon="fa-sliders"
-                label={t('tab_settings')}
+                label={t('pack_settings_title')}
                 variant="secondary"
                 size={44}
                 disabled={isBusy || isPlaying}
-                onClick={openSettings}
+                onClick={openPackSettings || openSettings}
               />
             </DvTooltip>
 
@@ -449,7 +462,7 @@ export default function ClientPage({
         </div>
 
         {/* Правая колонка: Отдельные матовые телеметрические плитки / степпер / ошибка */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', minWidth: 0 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', minWidth: 0, width: '100%' }}>
           {launchError ? (
             <GlassPanel variant="elevated" padding="16px" style={{ display: 'flex', flexDirection: 'column', gap: '10px', borderColor: 'rgba(248, 113, 113, 0.38)' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -487,16 +500,16 @@ export default function ClientPage({
               </div>
             </GlassPanel>
           ) : isShowStepper ? (
-            <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', flexDirection: 'column', gap: '12px', width: '100%', minWidth: 0, boxSizing: 'border-box' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', width: '100%', minWidth: 0 }}>
                 {STEPS.map((step, idx) => {
                   const isDone = idx < activeStepIdx;
                   const isActive = idx === activeStepIdx;
                   const segPercent = isDone ? 100 : isActive ? Math.max(6, Math.min(100, stepperPercent || 15)) : 0;
 
                   return (
-                    <div key={step.id} style={{ display: 'flex', flexDirection: 'column', gap: '5px', opacity: isDone ? 0.85 : isActive ? 1 : 0.42 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '12px' }}>
+                    <div key={step.id} style={{ display: 'flex', flexDirection: 'column', gap: '5px', width: '100%', minWidth: 0, opacity: isDone ? 0.85 : isActive ? 1 : 0.42 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', fontSize: '12px' }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', color: 'var(--dv-text-primary)', fontWeight: isActive ? 600 : 500 }}>
                           <i className={`fa-solid ${isDone ? 'fa-check' : step.icon}`} style={{ width: '14px', color: isDone ? 'var(--dv-success)' : isActive ? 'var(--dl-accent)' : 'var(--dv-text-muted)', fontSize: '11.5px' }} />
                           {step.label}
@@ -525,8 +538,16 @@ export default function ClientPage({
               {stepperDetail && (
                 <>
                   <Divider spacing={0} />
-                  <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    <dv-shiny-text class="dl-shiny-status" text={getLocalizedDetail(stepperDetail)} speed="2.4" />
+                  <div
+                    title={getLocalizedDetail(stepperDetail)}
+                    style={{ width: '100%', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                  >
+                    <dv-shiny-text
+                      class="dl-shiny-status"
+                      text={getLocalizedDetail(stepperDetail)}
+                      speed="2.4"
+                      style={{ display: 'block', width: '100%', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                    />
                   </div>
                 </>
               )}
@@ -553,7 +574,7 @@ export default function ClientPage({
                 <GlassPanel
                   variant="glass"
                   padding="14px 16px"
-                  onClick={openSettings}
+                  onClick={openPackSettings || openSettings}
                   style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '4px' }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -561,14 +582,14 @@ export default function ClientPage({
                     <i className="fa-solid fa-memory" style={{ fontSize: '11px', color: 'var(--dl-accent)' }} />
                   </div>
                   <div className="dl-display dl-mono" style={{ fontSize: '17px', color: 'var(--dv-text-primary)' }}>
-                    {ramSetting} {isRu ? 'ГБ' : 'GB'}
+                    {effectiveSettings.ram} {isRu ? 'ГБ' : 'GB'}
                   </div>
                 </GlassPanel>
 
                 <GlassPanel
                   variant="glass"
                   padding="14px 16px"
-                  onClick={openSettings}
+                  onClick={openPackSettings || openSettings}
                   style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '4px' }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -576,7 +597,7 @@ export default function ClientPage({
                     <i className="fa-solid fa-network-wired" style={{ fontSize: '11px', color: 'var(--dl-accent)' }} />
                   </div>
                   <div className="dl-display" style={{ fontSize: '17px', color: 'var(--dv-text-primary)' }}>
-                    {netMode === 'connect' ? (isRu ? 'Клиент' : 'Client') : (isRu ? 'Хост' : 'Host')}
+                    {effectiveSettings.playMode === 'connect' ? (isRu ? 'Клиент' : 'Client') : (isRu ? 'Хост' : 'Host')}
                   </div>
                 </GlassPanel>
               </div>

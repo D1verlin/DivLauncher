@@ -77,7 +77,7 @@ function ModpackCard({ pack, isActive, onSelect, onContextMenu, lang, t }) {
       {pack.bgVideo ? (
         <video
           autoPlay loop muted playsInline
-          src={pack.bgVideo}
+          src={getSafeBgUrl(pack.bgVideo)}
           style={{
             position: 'absolute',
             inset: 0,
@@ -117,7 +117,7 @@ function ModpackCard({ pack, isActive, onSelect, onContextMenu, lang, t }) {
             </span>
           ) : pack.icon ? (
             <img
-              src={pack.icon}
+              src={getSafeBgUrl(pack.icon)}
               alt=""
               style={{ width: '28px', height: '28px', objectFit: 'contain', borderRadius: 'var(--dv-radius-xs)' }}
               onError={(e) => { e.target.style.display = 'none'; }}
@@ -216,6 +216,7 @@ export default function BuildsPage({
   onEdit,
   onExport,
   onPromote,
+  onOpenPackSettings,
   onCreateClick,
   onImportClick,
   profile,
@@ -232,7 +233,7 @@ export default function BuildsPage({
     e.stopPropagation();
 
     const MENU_WIDTH = 216;
-    const MENU_HEIGHT = 220;
+    const MENU_HEIGHT = 280;
     let x = e.clientX;
     if (x + MENU_WIDTH > window.innerWidth - 12) x = Math.max(12, e.clientX - MENU_WIDTH);
     let y = e.clientY;
@@ -407,6 +408,28 @@ export default function BuildsPage({
                   closeContextMenu();
                 }}
               />
+
+              {onOpenPackSettings && (
+                <ContextMenuItem
+                  icon="fa-solid fa-sliders"
+                  label={t('builds_pack_settings')}
+                  onClick={() => {
+                    onOpenPackSettings(contextMenu.pack, 'launch');
+                    closeContextMenu();
+                  }}
+                />
+              )}
+
+              {onOpenPackSettings && !contextMenu.pack.isCustom && (
+                <ContextMenuItem
+                  icon="fa-solid fa-shield-halved"
+                  label={t('builds_integrity_check')}
+                  onClick={() => {
+                    onOpenPackSettings(contextMenu.pack, 'integrity');
+                    closeContextMenu();
+                  }}
+                />
+              )}
 
               {contextMenu.pack.isCustom && (
                 <>

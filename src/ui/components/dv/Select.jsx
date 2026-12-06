@@ -32,13 +32,24 @@ export function DvSelect({
     const spaceBelow = window.innerHeight - rect.bottom;
     const estHeight = Math.min(240, filtered.length * 36 + (searchable ? 46 : 12));
     const openUp = spaceBelow < estHeight && rect.top > spaceBelow;
+    const minMenuWidth = Math.max(160, rect.width);
+    const maxLeft = Math.max(12, window.innerWidth - minMenuWidth - 12);
     setCoords({
       top: openUp ? rect.top - 6 : rect.bottom + 6,
-      left: rect.left,
+      left: Math.min(rect.left, maxLeft),
       width: rect.width,
       openUp,
     });
   };
+
+  useEffect(() => {
+    if (!open || !menuRef.current) return;
+    const menuRect = menuRef.current.getBoundingClientRect();
+    if (menuRect.right > window.innerWidth - 12) {
+      const clampedLeft = Math.max(12, window.innerWidth - menuRect.width - 12);
+      setCoords((prev) => (prev.left === clampedLeft ? prev : { ...prev, left: clampedLeft }));
+    }
+  }, [open, filtered.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -148,14 +159,16 @@ export function DvSelect({
                   left: coords.left,
                   top: coords.openUp ? undefined : coords.top,
                   bottom: coords.openUp ? window.innerHeight - coords.top : undefined,
-                  width: Math.max(160, coords.width),
+                  minWidth: Math.max(160, coords.width),
+                  width: 'max-content',
+                  maxWidth: 'min(360px, calc(100vw - 24px))',
                   zIndex: 9999,
-                  background: 'rgba(16, 18, 26, 0.78)',
-                  backdropFilter: 'var(--dl-blur-elevated)',
-                  WebkitBackdropFilter: 'var(--dl-blur-elevated)',
+                  background: 'rgba(18, 20, 28, 0.58)',
+                  backdropFilter: 'blur(20px) saturate(140%)',
+                  WebkitBackdropFilter: 'blur(20px) saturate(140%)',
                   border: '1px solid var(--dl-border-strong)',
                   borderRadius: 'var(--dv-radius-lg)',
-                  boxShadow: 'var(--dl-specular), 0 18px 40px rgba(0,0,0,0.45)',
+                  boxShadow: 'var(--dl-specular), 0 18px 40px rgba(0, 0, 0, 0.42)',
                   padding: '6px',
                   display: 'flex',
                   flexDirection: 'column',
@@ -202,10 +215,10 @@ export function DvSelect({
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'space-between',
-                            gap: '8px',
+                            gap: '10px',
                             padding: '7px 10px',
                             borderRadius: 'var(--dv-radius-sm)',
-                            border: 'none',
+                            border: isSel ? '1px solid var(--dl-accent-border)' : '1px solid transparent',
                             background: isSel
                               ? 'var(--dl-accent-soft)'
                               : isHl
@@ -216,15 +229,16 @@ export function DvSelect({
                             fontWeight: isSel ? 600 : 500,
                             cursor: 'pointer',
                             textAlign: 'left',
+                            transition: 'background-color var(--dv-duration-fast) var(--dv-ease), color var(--dv-duration-fast) var(--dv-ease), border-color var(--dv-duration-fast) var(--dv-ease)',
                           }}
                         >
                           <span style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                            {opt.icon && <i className={opt.icon} style={{ fontSize: '12px', color: 'var(--dl-accent)' }} />}
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {opt.icon && <i className={opt.icon} style={{ fontSize: '12px', color: 'var(--dl-accent)', flexShrink: 0 }} />}
+                            <span style={{ whiteSpace: 'nowrap' }}>
                               {opt.label}
                             </span>
                           </span>
-                          {isSel && <i className="fa-solid fa-check" style={{ fontSize: '11px', color: 'var(--dl-accent)' }} />}
+                          {isSel && <i className="fa-solid fa-check" style={{ fontSize: '11px', color: 'var(--dl-accent)', flexShrink: 0 }} />}
                         </button>
                       );
                     })

@@ -73,14 +73,14 @@ button, a, select, label {
   /* Real Frosted Glass Surfaces */
   --dl-glass: rgba(18, 20, 28, 0.34);
   --dl-glass-elevated: rgba(22, 24, 34, 0.48);
-  --dl-glass-sidebar: rgba(14, 16, 22, 0.40);
+  --dl-glass-sidebar: #0e101629;
   --dl-glass-subtle: rgba(255, 255, 255, 0.055);
   --dl-glass-dense: rgba(16, 18, 26, 0.72);
   --dl-glass-hover: rgba(255, 255, 255, 0.10);
   --dl-glass-active: rgba(255, 255, 255, 0.14);
 
   --dl-blur: blur(28px) saturate(185%);
-  --dl-blur-elevated: blur(32px) saturate(190%);
+  --dl-blur-elevated: blur(16px) saturate(100%);
   --dl-blur-sm: blur(20px) saturate(170%);
 
   --dl-border: rgba(255, 255, 255, 0.13);
@@ -229,8 +229,6 @@ html, body {
 .dl-glass-sidebar {
   background: var(--dl-glass-sidebar);
   backdrop-filter: var(--dl-blur-elevated);
-  border-right: 1px solid var(--dl-border);
-  box-shadow: var(--dl-specular);
 }
 
 /* ─── Diverlin Web Components Integration ─── */
@@ -303,6 +301,12 @@ dv-blur-text.dl-page-title {
 }
 
 dv-shiny-text.dl-shiny-status {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   --dv-text-h2: 12.5px;
   --dv-font-display: 'Onest', sans-serif;
   --dv-text-muted: #9a9aa6;
