@@ -31,8 +31,87 @@ const {
 } = require('./packFilter');
 
 require('dotenv').config({ path: path.join(__dirname, '../../.env') });
-const { S3Client, HeadObjectCommand, ListObjectsV2Command, DeleteObjectsCommand } = require('@aws-sdk/client-s3');
+const { S3Client, PutObjectCommand, HeadObjectCommand, ListObjectsV2Command, DeleteObjectsCommand } = require('@aws-sdk/client-s3');
 const { Upload } = require('@aws-sdk/lib-storage');
+
+const R2_SINGLE_PUT_THRESHOLD = 5 * 1024 * 1024; // 5 MB
+
+function extractHttpErrorMessage(err) {
+  if (!err) return 'Неизвестная ошибка';
+  const data = err.response?.data;
+  if (data && typeof data === 'object') {
+    const msg = data.message || data.errorMessage;
+    const code = data.error;
+    if (msg && code && String(msg).toLowerCase() !== String(code).toLowerCase() && !String(msg).includes(String(code))) {
+      return `${code}: ${msg}`;
+    }
+    if (msg) return String(msg);
+    if (code) return String(code);
+  } else if (typeof data === 'string' && data.trim()) {
+    return data.trim().slice(0, 300);
+  }
+  const s3Status = err.$metadata?.httpStatusCode;
+  if (s3Status && err.name) {
+    return `${err.name} (HTTP ${s3Status}): ${err.message || ''}`.trim();
+  }
+  return err.message || String(err);
+}
+
+function isRetryableR2Error(err) {
+  if (!err) return false;
+  if (err.name === 'AbortError' || err.code === 'ERR_CANCELED') return false;
+  const status = err.response?.status || err.$metadata?.httpStatusCode || err.statusCode || err.status;
+  if (status === 400 || status === 401 || status === 403 || status === 404 || status === 422) return false;
+  if (status >= 500 || status === 429 || status === 408) return true;
+  const codeOrName = String(err.name || err.code || err.Code || err.response?.data?.error || '');
+  if (/InternalServerError|InternalError|ServiceUnavailable|SlowDown|RequestTimeout|TimeoutError|NetworkingError|ECONNRESET|ETIMEDOUT|ECONNABORTED|EPIPE|ENOTFOUND|EAI_AGAIN/i.test(codeOrName)) {
+    return true;
+  }
+  const msg = String(err.message || err.response?.data?.message || err.response?.data?.errorMessage || '');
+  if (/InternalServerError|Internal Server Error|socket hang up|ECONNRESET|ETIMEDOUT|EPIPE|temporarily unavailable/i.test(msg)) {
+    return true;
+  }
+  return false;
+}
+
+async function withR2Retry(fn, { retries = 3, baseDelayMs = 600, signal = null, label = '' } = {}) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (signal && signal.aborted) {
+      const abortErr = new Error('ABORTED');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    try {
+      return await fn(attempt);
+    } catch (err) {
+      lastErr = err;
+      if ((signal && signal.aborted) || err?.name === 'AbortError' || err?.code === 'ERR_CANCELED') {
+        throw err;
+      }
+      if (attempt >= retries || !isRetryableR2Error(err)) {
+        throw err;
+      }
+      const delay = Math.round(baseDelayMs * Math.pow(2, attempt) + Math.random() * 200);
+      if (label) {
+        console.warn(`[R2 retry] ${label} failed (attempt ${attempt + 1}/${retries + 1}): ${extractHttpErrorMessage(err)}. Retrying in ${delay}ms...`);
+      }
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, delay);
+        if (signal) {
+          const onAbort = () => {
+            clearTimeout(timer);
+            const abortErr = new Error('ABORTED');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+      });
+    }
+  }
+  throw lastErr;
+}
 
 function getR2Client() {
   const accountId = process.env.R2_PUBLISH_ACCOUNT_ID || '56f46b6d72aab3a75bd5103fe9fa174c';
@@ -42,6 +121,8 @@ function getR2Client() {
 
   const s3 = new S3Client({
     endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+    responseChecksumValidation: 'WHEN_REQUIRED',
     credentials: {
       accessKeyId,
       secretAccessKey
@@ -54,16 +135,30 @@ function getR2Client() {
 
 async function uploadToR2Direct(filePath, remoteKey, onProgress) {
   const { s3, bucketName } = getR2Client();
-  const fileStream = fs.createReadStream(filePath);
   const fileStats = fs.statSync(filePath);
+  const contentType = inferContentType(remoteKey || filePath);
 
+  if (fileStats.size <= R2_SINGLE_PUT_THRESHOLD) {
+    const fileBuf = fs.readFileSync(filePath);
+    await s3.send(new PutObjectCommand({
+      Bucket: bucketName,
+      Key: remoteKey,
+      Body: fileBuf,
+      ContentLength: fileBuf.length,
+      ContentType: contentType
+    }));
+    if (onProgress) onProgress(100);
+    return `https://mc.diverlin.ru/${remoteKey}`;
+  }
+
+  const fileStream = fs.createReadStream(filePath);
   const parallelUploads3 = new Upload({
     client: s3,
     params: {
       Bucket: bucketName,
       Key: remoteKey,
       Body: fileStream,
-      ContentType: inferContentType(remoteKey || filePath)
+      ContentType: contentType
     },
     queueSize: 4,
     partSize: 10 * 1024 * 1024,
@@ -87,15 +182,29 @@ async function uploadToR2Direct(filePath, remoteKey, onProgress) {
 
 async function uploadBufferToR2Direct(buffer, remoteKey, contentType = 'application/json') {
   const { s3, bucketName } = getR2Client();
+  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+
+  if (buf.length <= R2_SINGLE_PUT_THRESHOLD) {
+    await s3.send(new PutObjectCommand({
+      Bucket: bucketName,
+      Key: remoteKey,
+      Body: buf,
+      ContentLength: buf.length,
+      ContentType: contentType
+    }));
+    return `https://mc.diverlin.ru/${remoteKey}`;
+  }
+
   const parallelUploads3 = new Upload({
     client: s3,
     params: {
       Bucket: bucketName,
       Key: remoteKey,
-      Body: buffer,
+      Body: buf,
       ContentType: contentType
     },
     queueSize: 1,
+    partSize: 10 * 1024 * 1024,
     leavePartsOnError: false
   });
 
@@ -107,7 +216,7 @@ async function uploadBufferToR2Direct(buffer, remoteKey, contentType = 'applicat
 axios.defaults.headers.common['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 // Отключаем проксирование для внутренних запросов лаунчера
 axios.defaults.proxy = false;
-const { app, shell, dialog, Notification } = require('electron'); 
+const { app, shell, dialog, Notification, session } = require('electron'); 
 const { execSync } = require('child_process');
 const { Worker } = require('worker_threads');
 const crypto = require('crypto');
@@ -1537,7 +1646,7 @@ async function ensureAuthlibInjector(event) {
   return injectorPath;
 }
 
-module.exports = function(ipcMain) {
+module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
   ipcMain.handle('select-folder', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog({
       title: 'Выберите папку для сборок',
@@ -2595,6 +2704,54 @@ module.exports = function(ipcMain) {
         errMsg = resData.errorMessage || resData.error || resData.detail || errMsg;
       }
       logger.log("upload-cape exception! Error:", errMsg, "Stack:", err.stack);
+      return { success: false, error: errMsg, logs: logger.getLogs() };
+    }
+  });
+
+  ipcMain.handle('delete-cape', async (event, clientDir, username) => {
+    const logger = createLogger();
+    logger.log("=== [delete-cape] START ===");
+    logger.log(`clientDir: "${clientDir}", username: "${username}"`);
+    try {
+      const cacheFile = getCustomCacheFile();
+      if (!fs.existsSync(cacheFile)) {
+        logger.log("Cache file not found!");
+        return { success: false, error: 'Вы не авторизованы', logs: logger.getLogs() };
+      }
+      const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      const webToken = cached.webToken || cached.accessToken;
+      if (!webToken) {
+        return { success: false, error: 'Токен веб-авторизации не найден', logs: logger.getLogs() };
+      }
+
+      logger.log(`Sending DELETE request to Web API: ${AUTH_SERVER}/api/profile/cape`);
+      await axios.delete(`${AUTH_SERVER}/api/profile/cape`, {
+        headers: { 'Authorization': `Bearer ${webToken}` }
+      });
+
+      // Remove local cached cape copy if present
+      if (clientDir && username) {
+        try {
+          const gameRoot = resolveClientPath(clientDir);
+          const localCapePath = path.join(gameRoot, 'resourcepacks', 'skins', `${username}_cape.png`);
+          if (fs.existsSync(localCapePath)) {
+            fs.unlinkSync(localCapePath);
+            logger.log("Removed local cape copy from resourcepacks/skins.");
+          }
+        } catch (localErr) {
+          logger.log("Failed to remove local cape copy (non-fatal):", localErr.message);
+        }
+      }
+
+      logger.log("Cape deleted successfully.");
+      return { success: true, capeUrl: null, logs: logger.getLogs() };
+    } catch (err) {
+      let errMsg = err.message;
+      if (err.response && err.response.data) {
+        const resData = err.response.data;
+        errMsg = resData.errorMessage || resData.error || resData.detail || errMsg;
+      }
+      logger.log("delete-cape exception! Error:", errMsg);
       return { success: false, error: errMsg, logs: logger.getLogs() };
     }
   });
@@ -4236,7 +4393,7 @@ module.exports = function(ipcMain) {
     }
   });
 
-  ipcMain.handle('scan-export-pack', async (event, packOrId) => {
+  ipcMain.handle('scan-export-pack', async (event, packOrId, options = {}) => {
     try {
       const packToScan = resolvePackArg(packOrId);
       if (!packToScan || !packToScan.clientDir) {
@@ -4247,7 +4404,8 @@ module.exports = function(ipcMain) {
         return { success: true, entries: [] };
       }
 
-      const isOfficial = !packToScan.isCustom;
+      const forPromote = Boolean(options && options.forPromote);
+      const isOfficial = forPromote ? false : !packToScan.isCustom;
       let topLevelItems;
       try {
         topLevelItems = fs.readdirSync(clientPath, { withFileTypes: true });
@@ -4260,7 +4418,10 @@ module.exports = function(ipcMain) {
       const calcDirStats = (dirPath, topName) => {
         let size = 0;
         let count = 0;
-        const entryFilterOpts = { selectedTopLevel: [topName.toLowerCase()] };
+        const entryFilterOpts = {
+          selectedTopLevel: [topName.toLowerCase()],
+          forPromote
+        };
 
         const walk = (currentDir, relPrefix) => {
           let items;
@@ -4277,6 +4438,13 @@ module.exports = function(ipcMain) {
               walk(fullPath, relPosix);
             } else if (item.isFile()) {
               if (shouldExcludeFile(relPosix, entryFilterOpts)) continue;
+              if (forPromote) {
+                try {
+                  if (isBlockedPath(normalizeRelPath(relPosix))) continue;
+                } catch {
+                  continue;
+                }
+              }
               try {
                 size += fs.statSync(fullPath).size;
                 count += 1;
@@ -4294,8 +4462,9 @@ module.exports = function(ipcMain) {
         const fullPath = path.join(clientPath, item.name);
 
         if (item.isDirectory()) {
-          // Skip hard-excluded engine/runtime/cache/assets directories
-          if (ALWAYS_EXCLUDED_DIRS.has(lowerName)) continue;
+          // Skip hard-excluded engine/runtime/cache/assets directories (and packSync blocked dirs when forPromote)
+          if (shouldPruneDir(item.name, { selectedTopLevel: [lowerName], forPromote })) continue;
+          if (forPromote && isBlockedPath(item.name)) continue;
           const { size, count } = calcDirStats(fullPath, item.name);
           entries.push({
             name: item.name,
@@ -4306,7 +4475,14 @@ module.exports = function(ipcMain) {
           });
         } else if (item.isFile()) {
           // Skip auto-managed & junk files (divpack.json, .divlauncher-sync.json, win_event*.txt, *.log, etc.)
-          if (shouldExcludeFile(item.name, { selectedTopLevel: [lowerName] })) continue;
+          if (shouldExcludeFile(item.name, { selectedTopLevel: [lowerName], forPromote })) continue;
+          if (forPromote) {
+            try {
+              if (isBlockedPath(normalizeRelPath(item.name))) continue;
+            } catch {
+              continue;
+            }
+          }
           let size = 0;
           try {
             size = fs.statSync(fullPath).size;
@@ -4659,6 +4835,9 @@ module.exports = function(ipcMain) {
           throw err;
         }
         if (attempt < maxAttempts) {
+          if (typeof releaseLocalFileHandles === 'function') {
+            try { await releaseLocalFileHandles(targetPath); } catch (_) {}
+          }
           await new Promise((resolve) => setTimeout(resolve, delayMs));
         }
       }
@@ -4693,6 +4872,22 @@ module.exports = function(ipcMain) {
 
           const clientPath = packToDelete.clientDir ? resolveClientPath(packToDelete.clientDir) : null;
           const serverPath = packToDelete.serverDir ? resolveServerPath(packToDelete.serverDir) : null;
+
+          if (typeof releaseLocalFileHandles === 'function') {
+            if (clientPath) {
+              try { await releaseLocalFileHandles(clientPath); } catch (_) {}
+            }
+            if (serverPath) {
+              try { await releaseLocalFileHandles(serverPath); } catch (_) {}
+            }
+          }
+          try {
+            if (session && session.defaultSession && typeof session.defaultSession.clearCache === 'function') {
+              await session.defaultSession.clearCache();
+            }
+          } catch (cacheErr) {
+            sysLog(`delete-custom-pack: clearCache failed: ${cacheErr.message}`);
+          }
 
           if (clientPath && fs.existsSync(clientPath)) {
             await removeDirRobust(clientPath);
@@ -5423,16 +5618,19 @@ module.exports = function(ipcMain) {
     const token = getWebToken();
     if (!token) return { success: false, error: 'Не авторизован' };
     try {
-      const resp = await axios.put(`${AUTH_SERVER}/api/admin/r2/mods-json`, content, {
-        params: { key },
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        }
-      });
+      const resp = await withR2Retry(
+        () => axios.put(`${AUTH_SERVER}/api/admin/r2/mods-json`, content, {
+          params: { key },
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          }
+        }),
+        { retries: 3, label: `r2-save-mods-json ${key}` }
+      );
       return { success: true, ...resp.data };
     } catch (err) {
-      return { success: false, error: err.response?.data?.error || err.message };
+      return { success: false, error: extractHttpErrorMessage(err) };
     }
   });
 
@@ -5748,65 +5946,34 @@ module.exports = function(ipcMain) {
     if (!token) return { success: false, error: 'Не авторизован' };
     if (!key) return { success: false, error: 'Не удалось определить ключ R2 для files.json' };
     try {
-      const resp = await axios.put(
-        `${AUTH_SERVER}/api/admin/r2/files-manifest`,
-        { key, url: manifestUrl, manifest },
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json'
+      const resp = await withR2Retry(
+        () => axios.put(
+          `${AUTH_SERVER}/api/admin/r2/files-manifest`,
+          { key, url: manifestUrl, manifest },
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            }
           }
-        }
+        ),
+        { retries: 3, label: `r2-save-files-manifest ${key}` }
       );
       return { success: true, ...resp.data };
     } catch (err) {
-      if (err.response?.status === 404) {
-        sysLog(`[r2-save-files-manifest] Backend returned 404 for /api/admin/r2/files-manifest, falling back to direct R2 / /api/admin/r2/upload for key=${key}`);
+      const status = err.response?.status;
+      if (status === 404 || status === 413 || !status || status >= 500) {
+        sysLog(`[r2-save-files-manifest] Backend returned ${status || 'network error'} for /api/admin/r2/files-manifest (${extractHttpErrorMessage(err)}), falling back to direct R2 / /api/admin/r2/upload for key=${key}`);
         const jsonContent = typeof manifest === 'string' ? manifest : JSON.stringify(manifest, null, 2);
         const jsonBuffer = Buffer.from(jsonContent, 'utf8');
-
         try {
-          const publicUrl = await uploadBufferToR2Direct(jsonBuffer, key, 'application/json');
+          const publicUrl = await uploadBufferToR2WithFallback(jsonBuffer, key, 'application/json', token, { retries: 3 });
           return { success: true, key, url: publicUrl };
-        } catch (directErr) {
-          sysLog(`[r2-save-files-manifest] Direct R2 upload failed (${directErr.message}), falling back to /api/admin/r2/upload`);
-          try {
-            const fileName = path.basename(key) || 'files.json';
-            const boundary = `----FormBoundary${require('crypto').randomBytes(8).toString('hex')}`;
-            const CRLF = '\r\n';
-            const header = Buffer.from(
-              `--${boundary}${CRLF}` +
-              `Content-Disposition: form-data; name="file"; filename="${fileName}"${CRLF}` +
-              `Content-Type: application/json${CRLF}${CRLF}`
-            );
-            const footer = Buffer.from(`${CRLF}--${boundary}--${CRLF}`);
-            const body = Buffer.concat([header, jsonBuffer, footer]);
-
-            const uploadResp = await axios.post(`${AUTH_SERVER}/api/admin/r2/upload`, body, {
-              params: { key },
-              headers: {
-                Authorization: `Bearer ${token}`,
-                'Content-Type': `multipart/form-data; boundary=${boundary}`,
-                'Content-Length': body.length
-              },
-              maxContentLength: Infinity,
-              maxBodyLength: Infinity
-            });
-            return {
-              success: true,
-              key,
-              url: uploadResp.data?.url || `https://mc.diverlin.ru/${key}`,
-              ...uploadResp.data
-            };
-          } catch (uploadErr) {
-            return {
-              success: false,
-              error: uploadErr.response?.data?.message || uploadErr.response?.data?.error || uploadErr.message
-            };
-          }
+        } catch (fallbackErr) {
+          return { success: false, error: extractHttpErrorMessage(fallbackErr) };
         }
       }
-      return { success: false, error: err.response?.data?.message || err.response?.data?.error || err.message };
+      return { success: false, error: extractHttpErrorMessage(err) };
     }
   });
 
@@ -5983,91 +6150,79 @@ module.exports = function(ipcMain) {
   });
 
   // --- HELPER: upload file / buffer to R2 with fallback & retries ---
-  async function uploadFileToR2WithFallback(absPath, remoteKey, token, { onProgress = null, signal = null, retries = 2 } = {}) {
-    let lastErr = null;
-    for (let attempt = 0; attempt <= retries; attempt++) {
-      if (signal && signal.aborted) {
-        const abortErr = new Error('ABORTED');
-        abortErr.name = 'AbortError';
-        throw abortErr;
-      }
+  async function uploadFileToR2WithFallback(absPath, remoteKey, token, { onProgress = null, signal = null, retries = 3 } = {}) {
+    return await withR2Retry(async () => {
       try {
-        try {
-          return await uploadToR2Direct(absPath, remoteKey, onProgress);
-        } catch (directErr) {
-          if ((signal && signal.aborted) || isAbortError(directErr)) throw directErr;
-          sysLog(`[R2 upload] Direct upload failed for ${remoteKey} (${directErr.message}), falling back to backend`);
-          const fileName = path.basename(remoteKey || absPath).replace(/["\r\n]/g, '_');
-          const fileBuffer = fs.readFileSync(absPath);
-          const contentType = inferContentType(remoteKey || absPath);
-          const boundary = `----FormBoundary${crypto.randomBytes(8).toString('hex')}`;
-          const CRLF = '\r\n';
-          const header = Buffer.from(
-            `--${boundary}${CRLF}` +
-            `Content-Disposition: form-data; name="file"; filename="${fileName}"${CRLF}` +
-            `Content-Type: ${contentType}${CRLF}${CRLF}`
-          );
-          const footer = Buffer.from(`${CRLF}--${boundary}--${CRLF}`);
-          const body = Buffer.concat([header, fileBuffer, footer]);
+        return await uploadToR2Direct(absPath, remoteKey, onProgress);
+      } catch (directErr) {
+        if ((signal && signal.aborted) || isAbortError(directErr)) throw directErr;
+        sysLog(`[R2 upload] Direct upload failed for ${remoteKey} (${extractHttpErrorMessage(directErr)}), falling back to backend`);
+        const fileName = path.basename(remoteKey || absPath).replace(/["\r\n]/g, '_');
+        const fileBuffer = fs.readFileSync(absPath);
+        const contentType = inferContentType(remoteKey || absPath);
+        const boundary = `----FormBoundary${crypto.randomBytes(8).toString('hex')}`;
+        const CRLF = '\r\n';
+        const header = Buffer.from(
+          `--${boundary}${CRLF}` +
+          `Content-Disposition: form-data; name="file"; filename="${fileName}"${CRLF}` +
+          `Content-Type: ${contentType}${CRLF}${CRLF}`
+        );
+        const footer = Buffer.from(`${CRLF}--${boundary}--${CRLF}`);
+        const body = Buffer.concat([header, fileBuffer, footer]);
 
-          const resp = await axios.post(`${AUTH_SERVER}/api/admin/r2/upload`, body, {
-            params: { key: remoteKey },
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': `multipart/form-data; boundary=${boundary}`,
-              'Content-Length': body.length
-            },
-            maxContentLength: Infinity,
-            maxBodyLength: Infinity,
-            signal: signal || undefined,
-            onUploadProgress: (progressEvent) => {
-              if (onProgress && progressEvent.total) {
-                onProgress(Math.round((progressEvent.loaded / progressEvent.total) * 100));
-              }
+        const resp = await axios.post(`${AUTH_SERVER}/api/admin/r2/upload`, body, {
+          params: { key: remoteKey },
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': `multipart/form-data; boundary=${boundary}`,
+            'Content-Length': body.length
+          },
+          maxContentLength: Infinity,
+          maxBodyLength: Infinity,
+          signal: signal || undefined,
+          onUploadProgress: (progressEvent) => {
+            if (onProgress && progressEvent.total) {
+              onProgress(Math.round((progressEvent.loaded / progressEvent.total) * 100));
             }
-          });
-          return resp.data?.url || `https://mc.diverlin.ru/${remoteKey}`;
-        }
-      } catch (err) {
-        lastErr = err;
-        if ((signal && signal.aborted) || isAbortError(err)) throw err;
-        if (attempt < retries) {
-          await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
-        }
+          }
+        });
+        return resp.data?.url || `https://mc.diverlin.ru/${remoteKey}`;
       }
-    }
-    throw lastErr;
+    }, { retries, baseDelayMs: 600, signal, label: `uploadFile ${remoteKey}` });
   }
 
-  async function uploadBufferToR2WithFallback(buffer, remoteKey, contentType, token, { signal = null } = {}) {
-    try {
-      return await uploadBufferToR2Direct(buffer, remoteKey, contentType);
-    } catch (directErr) {
-      if ((signal && signal.aborted) || isAbortError(directErr)) throw directErr;
-      const fileName = path.basename(remoteKey) || 'file.json';
-      const boundary = `----FormBoundary${crypto.randomBytes(8).toString('hex')}`;
-      const CRLF = '\r\n';
-      const header = Buffer.from(
-        `--${boundary}${CRLF}` +
-        `Content-Disposition: form-data; name="file"; filename="${fileName}"${CRLF}` +
-        `Content-Type: ${contentType}${CRLF}${CRLF}`
-      );
-      const footer = Buffer.from(`${CRLF}--${boundary}--${CRLF}`);
-      const body = Buffer.concat([header, buffer, footer]);
+  async function uploadBufferToR2WithFallback(buffer, remoteKey, contentType, token, { signal = null, retries = 3 } = {}) {
+    return await withR2Retry(async () => {
+      try {
+        return await uploadBufferToR2Direct(buffer, remoteKey, contentType);
+      } catch (directErr) {
+        if ((signal && signal.aborted) || isAbortError(directErr)) throw directErr;
+        sysLog(`[R2 upload] Direct buffer upload failed for ${remoteKey} (${extractHttpErrorMessage(directErr)}), falling back to backend`);
+        const fileName = path.basename(remoteKey) || 'file.json';
+        const boundary = `----FormBoundary${crypto.randomBytes(8).toString('hex')}`;
+        const CRLF = '\r\n';
+        const header = Buffer.from(
+          `--${boundary}${CRLF}` +
+          `Content-Disposition: form-data; name="file"; filename="${fileName}"${CRLF}` +
+          `Content-Type: ${contentType}${CRLF}${CRLF}`
+        );
+        const footer = Buffer.from(`${CRLF}--${boundary}--${CRLF}`);
+        const body = Buffer.concat([header, buffer, footer]);
 
-      const resp = await axios.post(`${AUTH_SERVER}/api/admin/r2/upload`, body, {
-        params: { key: remoteKey },
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': `multipart/form-data; boundary=${boundary}`,
-          'Content-Length': body.length
-        },
-        maxContentLength: Infinity,
-        maxBodyLength: Infinity,
-        signal: signal || undefined
-      });
-      return resp.data?.url || `https://mc.diverlin.ru/${remoteKey}`;
-    }
+        const resp = await axios.post(`${AUTH_SERVER}/api/admin/r2/upload`, body, {
+          params: { key: remoteKey },
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': `multipart/form-data; boundary=${boundary}`,
+            'Content-Length': body.length
+          },
+          maxContentLength: Infinity,
+          maxBodyLength: Infinity,
+          signal: signal || undefined
+        });
+        return resp.data?.url || `https://mc.diverlin.ru/${remoteKey}`;
+      }
+    }, { retries, baseDelayMs: 600, signal, label: `uploadBuffer ${remoteKey}` });
   }
 
   // --- TASK 1: ENSURE OFFICIAL PACK MANIFESTS ON R2 ---
@@ -6295,7 +6450,8 @@ module.exports = function(ipcMain) {
       packName,
       version,
       description,
-      skipUnchanged = true
+      skipUnchanged = true,
+      selectedEntries
     } = payload;
 
     const controller = new AbortController();
@@ -6316,6 +6472,9 @@ module.exports = function(ipcMain) {
         throw abortErr;
       }
     };
+
+    let currentStage = 'init';
+    let currentTarget = '';
 
     try {
       const pack = resolvePackArg(packId);
@@ -6343,6 +6502,8 @@ module.exports = function(ipcMain) {
       const filesManifestUrl = `${R2_PUBLIC_BASE}/${filesManifestKey}`;
 
       // Stage 1: Scan local pack directory with forPromote: true
+      currentStage = 'scanning';
+      currentTarget = clientPath;
       emitPromote({
         stage: 'scanning',
         current: 0,
@@ -6351,8 +6512,12 @@ module.exports = function(ipcMain) {
         text: 'Сканирование файлов сборки...'
       });
 
+      const selectedTopLevel = Array.isArray(selectedEntries)
+        ? selectedEntries
+        : Array.from(DEFAULT_EXPORT_WHITELIST);
+
       const localFiles = [];
-      const promoteFilterOpts = { forPromote: true };
+      const promoteFilterOpts = { forPromote: true, selectedTopLevel };
 
       function walkPack(currentDir, relPrefix) {
         throwIfAborted();
@@ -6408,6 +6573,8 @@ module.exports = function(ipcMain) {
       const remoteByPath = new Map();
       if (skipUnchanged !== false) {
         throwIfAborted();
+        currentStage = 'checking_remote';
+        currentTarget = filesManifestUrl;
         emitPromote({
           stage: 'checking_remote',
           current: 0,
@@ -6418,12 +6585,15 @@ module.exports = function(ipcMain) {
 
         let remoteManifest = null;
         try {
-          const resp = await axios.get(`${AUTH_SERVER}/api/admin/r2/files-manifest`, {
-            params: { url: filesManifestUrl },
-            headers: { Authorization: `Bearer ${token}` },
-            timeout: 15000,
-            signal
-          });
+          const resp = await withR2Retry(
+            () => axios.get(`${AUTH_SERVER}/api/admin/r2/files-manifest`, {
+              params: { url: filesManifestUrl },
+              headers: { Authorization: `Bearer ${token}` },
+              timeout: 15000,
+              signal
+            }),
+            { retries: 2, baseDelayMs: 500, signal, label: `promote checking_remote ${filesManifestKey}` }
+          );
           if (resp.data && resp.data.manifest && Array.isArray(resp.data.manifest.files)) {
             remoteManifest = resp.data.manifest;
           }
@@ -6472,6 +6642,8 @@ module.exports = function(ipcMain) {
 
       // Stage 3: Upload local UI media assets (bgImage, bgVideo, icon, logo)
       throwIfAborted();
+      currentStage = 'uploading_assets';
+      currentTarget = '';
       emitPromote({
         stage: 'uploading_assets',
         current: 0,
@@ -6507,6 +6679,7 @@ module.exports = function(ipcMain) {
         const ext = (path.extname(localAssetPath) || '.bin').toLowerCase().replace(/[^a-z0-9.]/g, '') || '.bin';
         const safeRemoteFileName = `${prop}-${shortHash}${ext}`;
         const assetRemoteKey = `DivLauncher/${cleanId}/assets/${safeRemoteFileName}`;
+        currentTarget = assetRemoteKey;
         emitPromote({
           stage: 'uploading_assets',
           current: mIdx + 1,
@@ -6516,13 +6689,15 @@ module.exports = function(ipcMain) {
           skippedCount: reusedEntries.length,
           text: `Загрузка медиа: ${path.basename(localAssetPath)}`
         });
-        const uploadedUrl = await uploadFileToR2WithFallback(localAssetPath, assetRemoteKey, token, { signal, retries: 2 });
+        const uploadedUrl = await uploadFileToR2WithFallback(localAssetPath, assetRemoteKey, token, { signal, retries: 3 });
         sysLog(`[promote-pack-to-r2] Uploaded "${prop}" (${localAssetPath}) -> ${uploadedUrl}`);
         resolvedMedia[prop] = uploadedUrl;
       }
 
       // Stage 4: Upload changed/new files with concurrency 4
       throwIfAborted();
+      currentStage = 'uploading_files';
+      currentTarget = '';
       const uploadedEntries = [];
       const failed = [];
       let completedUploads = 0;
@@ -6547,7 +6722,7 @@ module.exports = function(ipcMain) {
             : `DivLauncher/${cleanId}/files/${fileItem.relPath}`;
 
           try {
-            const publicUrl = await uploadFileToR2WithFallback(fileItem.absPath, remoteKey, token, { signal, retries: 2 });
+            const publicUrl = await uploadFileToR2WithFallback(fileItem.absPath, remoteKey, token, { signal, retries: 3 });
             uploadedEntries.push({
               path: fileItem.relPath,
               url: publicUrl,
@@ -6558,9 +6733,11 @@ module.exports = function(ipcMain) {
             });
           } catch (uploadErr) {
             if (signal.aborted || isAbortError(uploadErr)) throw uploadErr;
+            const errText = extractHttpErrorMessage(uploadErr);
+            sysLog(`[promote-pack-to-r2] uploading_files failed for ${fileItem.relPath} (${remoteKey}): ${errText}`);
             failed.push({
               path: fileItem.relPath,
-              error: uploadErr.response?.data?.error || uploadErr.message
+              error: errText
             });
           } finally {
             completedUploads++;
@@ -6581,15 +6758,18 @@ module.exports = function(ipcMain) {
       throwIfAborted();
 
       if (failed.length > 0) {
-        const preview = failed.slice(0, 3).map(f => f.path).join(', ');
+        const preview = failed.slice(0, 3).map(f => `${f.path} (${f.error})`).join('; ');
         return {
           success: false,
+          stage: 'uploading_files',
           failed,
-          error: `Не удалось загрузить ${failed.length} файл(ов): ${preview}. Манифесты не изменены.`
+          error: `[uploading_files] Не удалось загрузить ${failed.length} файл(ов): ${preview}. Манифесты не изменены.`
         };
       }
 
       // Stage 5: Save mods.json and files.json
+      currentStage = 'saving_manifests';
+      currentTarget = modsKey;
       emitPromote({
         stage: 'saving_manifests',
         current: 0,
@@ -6621,20 +6801,27 @@ module.exports = function(ipcMain) {
 
       // Save mods.json
       try {
-        await axios.put(`${AUTH_SERVER}/api/admin/r2/mods-json`, modsUrls, {
-          params: { key: modsKey },
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json'
-          },
-          signal
-        });
+        await withR2Retry(
+          () => axios.put(`${AUTH_SERVER}/api/admin/r2/mods-json`, modsUrls, {
+            params: { key: modsKey },
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            },
+            signal
+          }),
+          { retries: 3, baseDelayMs: 600, signal, label: `promote PUT ${modsKey}` }
+        );
       } catch (err) {
         if (signal.aborted || isAbortError(err)) throw err;
-        await uploadBufferToR2WithFallback(Buffer.from(JSON.stringify(modsUrls, null, 2), 'utf8'), modsKey, 'application/json', token, { signal });
+        const status = err.response?.status;
+        if (status === 400 || status === 401 || status === 403) throw err;
+        sysLog(`[promote-pack-to-r2] PUT /api/admin/r2/mods-json failed for ${modsKey} (${extractHttpErrorMessage(err)}), falling back to uploadBufferToR2WithFallback`);
+        await uploadBufferToR2WithFallback(Buffer.from(JSON.stringify(modsUrls, null, 2), 'utf8'), modsKey, 'application/json', token, { signal, retries: 3 });
       }
 
       throwIfAborted();
+      currentTarget = filesManifestKey;
       emitPromote({
         stage: 'saving_manifests',
         current: 1,
@@ -6646,21 +6833,26 @@ module.exports = function(ipcMain) {
 
       // Save files.json
       try {
-        await axios.put(
-          `${AUTH_SERVER}/api/admin/r2/files-manifest`,
-          { key: filesManifestKey, url: filesManifestUrl, manifest: filesManifest },
-          {
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json'
-            },
-            signal
-          }
+        await withR2Retry(
+          () => axios.put(
+            `${AUTH_SERVER}/api/admin/r2/files-manifest`,
+            { key: filesManifestKey, url: filesManifestUrl, manifest: filesManifest },
+            {
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json'
+              },
+              signal
+            }
+          ),
+          { retries: 3, baseDelayMs: 600, signal, label: `promote PUT ${filesManifestKey}` }
         );
       } catch (err) {
         if (signal.aborted || isAbortError(err)) throw err;
-        if (err.response?.status === 404) {
-          await uploadBufferToR2WithFallback(Buffer.from(JSON.stringify(filesManifest, null, 2), 'utf8'), filesManifestKey, 'application/json', token, { signal });
+        const status = err.response?.status;
+        if (status === 404 || status === 413 || !status || status >= 500) {
+          sysLog(`[promote-pack-to-r2] PUT /api/admin/r2/files-manifest failed for ${filesManifestKey} (${extractHttpErrorMessage(err)}), falling back to uploadBufferToR2WithFallback`);
+          await uploadBufferToR2WithFallback(Buffer.from(JSON.stringify(filesManifest, null, 2), 'utf8'), filesManifestKey, 'application/json', token, { signal, retries: 3 });
         } else {
           throw err;
         }
@@ -6668,6 +6860,8 @@ module.exports = function(ipcMain) {
 
       // Stage 6: Update DivLauncher/modpacks.json catalog
       throwIfAborted();
+      currentStage = 'updating_catalog';
+      currentTarget = 'GET DivLauncher/modpacks.json';
       emitPromote({
         stage: 'updating_catalog',
         current: 0,
@@ -6679,16 +6873,32 @@ module.exports = function(ipcMain) {
 
       let currentPacks = [];
       try {
-        const listResp = await axios.get(`${AUTH_SERVER}/api/admin/r2/mods-json`, {
-          params: { key: 'DivLauncher/modpacks.json' },
-          headers: { Authorization: `Bearer ${token}` },
-          signal
-        });
+        const listResp = await withR2Retry(
+          () => axios.get(`${AUTH_SERVER}/api/admin/r2/mods-json`, {
+            params: { key: 'DivLauncher/modpacks.json' },
+            headers: { Authorization: `Bearer ${token}` },
+            timeout: 15000,
+            signal
+          }),
+          { retries: 3, baseDelayMs: 600, signal, label: 'promote GET DivLauncher/modpacks.json' }
+        );
         if (Array.isArray(listResp.data)) {
           currentPacks = listResp.data;
         }
       } catch (err) {
         if (signal.aborted || isAbortError(err)) throw err;
+        sysLog(`[promote-pack-to-r2] GET /api/admin/r2/mods-json for modpacks.json failed (${extractHttpErrorMessage(err)}), falling back to public GET`);
+        try {
+          const publicResp = await axios.get(`${R2_PUBLIC_BASE}/DivLauncher/modpacks.json?t=${Date.now()}`, { timeout: 15000, signal });
+          if (Array.isArray(publicResp.data)) {
+            currentPacks = publicResp.data;
+          }
+        } catch (publicErr) {
+          if (signal.aborted || isAbortError(publicErr)) throw publicErr;
+          if (publicErr.response?.status !== 404) {
+            throw err;
+          }
+        }
       }
 
       const existingIdx = currentPacks.findIndex(p => p.id === cleanId);
@@ -6731,14 +6941,26 @@ module.exports = function(ipcMain) {
         currentPacks.push(officialEntry);
       }
 
-      await axios.put(`${AUTH_SERVER}/api/admin/r2/mods-json`, currentPacks, {
-        params: { key: 'DivLauncher/modpacks.json' },
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        },
-        signal
-      });
+      currentTarget = 'PUT DivLauncher/modpacks.json';
+      try {
+        await withR2Retry(
+          () => axios.put(`${AUTH_SERVER}/api/admin/r2/mods-json`, currentPacks, {
+            params: { key: 'DivLauncher/modpacks.json' },
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            },
+            signal
+          }),
+          { retries: 3, baseDelayMs: 600, signal, label: 'promote PUT DivLauncher/modpacks.json' }
+        );
+      } catch (err) {
+        if (signal.aborted || isAbortError(err)) throw err;
+        const status = err.response?.status;
+        if (status === 400 || status === 401 || status === 403) throw err;
+        sysLog(`[promote-pack-to-r2] PUT /api/admin/r2/mods-json failed for modpacks.json (${extractHttpErrorMessage(err)}), falling back to uploadBufferToR2WithFallback`);
+        await uploadBufferToR2WithFallback(Buffer.from(JSON.stringify(currentPacks, null, 2), 'utf8'), 'DivLauncher/modpacks.json', 'application/json', token, { signal, retries: 3 });
+      }
 
       emitPromote({
         stage: 'updating_catalog',
@@ -6762,8 +6984,10 @@ module.exports = function(ipcMain) {
       if (signal.aborted || isAbortError(err)) {
         return { success: false, canceled: true, error: 'Отменено' };
       }
-      sysLog(`[promote-pack-to-r2] error: ${err.message}`);
-      return { success: false, error: err.response?.data?.message || err.response?.data?.error || err.message };
+      const detail = extractHttpErrorMessage(err);
+      const stageLabel = currentTarget ? `${currentStage}: ${currentTarget}` : currentStage;
+      sysLog(`[promote-pack-to-r2] error at [${stageLabel}]: ${detail}`);
+      return { success: false, stage: currentStage, target: currentTarget, error: `[${stageLabel}] ${detail}` };
     } finally {
       activePromote = null;
     }

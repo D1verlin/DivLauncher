@@ -232,6 +232,57 @@ test('shouldExcludeFile handles forPromote exclusions', () => {
   assert.equal(shouldExcludeFile('shaderpacks/complementary.zip', { forPromote: true }), false);
 });
 
+test('forPromote + selectedTopLevel includes explicitly selected entries and enforces packSync blocklist', () => {
+  const opts = {
+    forPromote: true,
+    selectedTopLevel: ['mods', 'config', 'tlm_custom_pack', 'resourcepacks', 'saves', 'backups', 'screenshots', 'logs'],
+  };
+
+  // Explicitly selected allowed entries are included
+  assert.equal(shouldPruneDir('mods', opts), false);
+  assert.equal(shouldPruneDir('config/sub', opts), false);
+  assert.equal(shouldPruneDir('tlm_custom_pack', opts), false);
+  assert.equal(shouldPruneDir('resourcepacks', opts), false);
+  assert.equal(shouldExcludeFile('mods/sodium.jar', opts), false);
+  assert.equal(shouldExcludeFile('tlm_custom_pack/pack.mcmeta', opts), false);
+  assert.equal(shouldExcludeFile('resourcepacks/faithful.zip', opts), false);
+
+  // Unselected entries are excluded
+  assert.equal(shouldPruneDir('simplebackups', opts), true);
+  assert.equal(shouldPruneDir('scratch_ic2', opts), true);
+  assert.equal(shouldPruneDir('shaderpacks', opts), true);
+  assert.equal(shouldExcludeFile('simplebackups/world.zip', opts), true);
+  assert.equal(shouldExcludeFile('scratch_ic2/data.bin', opts), true);
+  assert.equal(shouldExcludeFile('options.txt', opts), true);
+
+  // packSync.js blocked dirs stay excluded even if passed in selectedTopLevel
+  assert.equal(shouldPruneDir('saves', opts), true);
+  assert.equal(shouldExcludeFile('saves/world/level.dat', opts), true);
+  assert.equal(shouldPruneDir('backups', opts), true);
+  assert.equal(shouldExcludeFile('backups/world.zip', opts), true);
+  assert.equal(shouldPruneDir('screenshots', opts), true);
+  assert.equal(shouldExcludeFile('screenshots/2026.png', opts), true);
+  assert.equal(shouldPruneDir('logs', opts), true);
+  assert.equal(shouldExcludeFile('logs/latest.log', opts), true);
+
+  // Promote-excluded files remain excluded even inside selected dirs
+  assert.equal(shouldExcludeFile('mods/disabled-mod.jar.disabled', opts), true);
+  assert.equal(
+    shouldExcludeFile('customskinloader/customskinloader.json', {
+      forPromote: true,
+      selectedTopLevel: ['customskinloader'],
+    }),
+    true
+  );
+  assert.equal(
+    shouldExcludeFile('servers.dat', {
+      forPromote: true,
+      selectedTopLevel: ['servers.dat'],
+    }),
+    true
+  );
+});
+
 test('shouldExcludeFile respects excludeRelPaths Set and Array', () => {
   const excludeSet = new Set(['mods/sodium.jar', 'resourcepacks/faithful.zip']);
   assert.equal(shouldExcludeFile('mods/sodium.jar', { excludeRelPaths: excludeSet }), true);

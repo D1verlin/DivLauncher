@@ -21,6 +21,15 @@ function sanitizeOfficialId(raw) {
     .replace(/^[-_]+|[-_]+$/g, '');
 }
 
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const idx = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  const value = n / Math.pow(1024, idx);
+  return `${value >= 100 ? Math.round(value) : value.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
 function defaultOfficialIdForPack(pack) {
   if (!pack) return '';
   const fromName = sanitizeOfficialId(pack.name);
@@ -38,6 +47,10 @@ export default function PromotePackModal({ isOpen, pack, onClose, onSuccess }) {
   const [packName, setPackName] = useState('');
   const [skipUnchanged, setSkipUnchanged] = useState(true);
   const [canceling, setCanceling] = useState(false);
+
+  const [scanLoading, setScanLoading] = useState(false);
+  const [scanEntries, setScanEntries] = useState([]);
+  const [selectedEntries, setSelectedEntries] = useState(() => new Set());
 
   const [progress, setProgress] = useState({
     stage: 'scanning',
@@ -77,7 +90,49 @@ export default function PromotePackModal({ isOpen, pack, onClose, onSuccess }) {
       setErrorMessage('');
       setFailedFiles([]);
       setResultSummary(null);
+      setScanLoading(false);
+      setScanEntries([]);
+      setSelectedEntries(new Set());
     }
+  }, [isOpen, pack]);
+
+  // Scan top-level entries for Promote Picker when modal opens
+  useEffect(() => {
+    if (!isOpen || !pack || !window.electronAPI?.scanExportPack) {
+      setScanEntries([]);
+      setSelectedEntries(new Set());
+      setScanLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setScanLoading(true);
+    setScanEntries([]);
+    setSelectedEntries(new Set());
+
+    window.electronAPI.scanExportPack(pack, { forPromote: true })
+      .then((res) => {
+        if (cancelled) return;
+        if (res && res.success && Array.isArray(res.entries)) {
+          setScanEntries(res.entries);
+          setSelectedEntries(new Set(res.entries.filter((e) => e.defaultSelected).map((e) => e.name)));
+        } else {
+          setScanEntries([]);
+          setSelectedEntries(new Set());
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setScanEntries([]);
+          setSelectedEntries(new Set());
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setScanLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, pack]);
 
   useEffect(() => {
@@ -93,6 +148,40 @@ export default function PromotePackModal({ isOpen, pack, onClose, onSuccess }) {
 
   const isBusy = step === 'publishing';
   const cleanId = sanitizeOfficialId(officialId);
+
+  const togglePromoteEntry = (name) => {
+    setSelectedEntries((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) {
+        next.delete(name);
+      } else {
+        next.add(name);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectDefaultEntries = () => {
+    setSelectedEntries(new Set(scanEntries.filter((e) => e.defaultSelected).map((e) => e.name)));
+  };
+
+  const handleSelectAllEntries = () => {
+    setSelectedEntries(new Set(scanEntries.map((e) => e.name)));
+  };
+
+  const handleDeselectAllEntries = () => {
+    setSelectedEntries(new Set());
+  };
+
+  let selectedFileCount = 0;
+  let selectedTotalBytes = 0;
+  for (const entry of scanEntries) {
+    if (selectedEntries.has(entry.name)) {
+      selectedFileCount += entry.count || 0;
+      selectedTotalBytes += entry.size || 0;
+    }
+  }
+  const canPublish = Boolean(cleanId && !scanLoading && selectedEntries.size > 0);
 
   const stageLabel = (stage) => {
     const labels = isRu
@@ -121,6 +210,9 @@ export default function PromotePackModal({ isOpen, pack, onClose, onSuccess }) {
     if (!cleanId) {
       setErrorMessage(isRu ? 'Укажите корректный ID сборки (латиница, цифры, - или _)' : 'Please enter a valid official pack ID (a-z, 0-9, -, _)');
       setStep('error');
+      return;
+    }
+    if (scanLoading || selectedEntries.size === 0) {
       return;
     }
 
@@ -164,7 +256,8 @@ export default function PromotePackModal({ isOpen, pack, onClose, onSuccess }) {
         packId: pack.id,
         officialId: cleanId,
         packName: packName.trim() || pack.name,
-        skipUnchanged
+        skipUnchanged,
+        selectedEntries: Array.from(selectedEntries)
       });
 
       if (res?.canceled) {
@@ -242,8 +335,8 @@ export default function PromotePackModal({ isOpen, pack, onClose, onSuccess }) {
         }
       />
 
-      <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '12px' }}>
-        <GlassPanel variant="glass" padding="28px" style={{ width: '100%', maxWidth: '560px' }}>
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '12px', overflowY: 'auto' }}>
+        <GlassPanel variant="glass" padding="24px" style={{ width: '100%', maxWidth: '640px', maxHeight: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
@@ -259,13 +352,7 @@ export default function PromotePackModal({ isOpen, pack, onClose, onSuccess }) {
           <Divider spacing={18} />
 
           {step === 'idle' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <p style={{ color: 'var(--dv-text-secondary)', fontSize: '13px', lineHeight: 1.55, margin: 0 }}>
-                {isRu
-                  ? 'Файлы сборки (моды, конфиги, ресурспаки, шейдеры и медиа) будут загружены на R2 пофайлово с SHA-256 проверкой. Создадутся mods.json и files.json, а сборка обновится в каталоге modpacks.json.'
-                  : 'Pack files (mods, configs, resourcepacks, shaders, and media) will be uploaded individually to R2 with SHA-256 hashes. Both mods.json and files.json will be generated and registered in modpacks.json.'}
-              </p>
-
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', minHeight: 0, flex: 1 }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                 <div>
                   <label style={labelStyle}>
@@ -299,6 +386,159 @@ export default function PromotePackModal({ isOpen, pack, onClose, onSuccess }) {
                 </div>
               </div>
 
+              {/* File/folder checklist (same pattern as ImportExportPage) */}
+              <div
+                style={{
+                  minHeight: 0,
+                  flex: 1,
+                  padding: '12px 14px',
+                  borderRadius: 'var(--dv-radius-md)',
+                  border: '1px solid var(--dl-border)',
+                  background: 'rgba(255, 255, 255, 0.025)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                {/* Checklist header + quick actions */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                  <span style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
+                    {isRu ? 'Что опубликовать' : 'What to publish'}
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <DvButton variant="ghost" size="sm" disabled={scanLoading || scanEntries.length === 0} onClick={handleSelectDefaultEntries}>
+                      {isRu ? 'Стандартные' : 'Defaults'}
+                    </DvButton>
+                    <DvButton variant="ghost" size="sm" disabled={scanLoading || scanEntries.length === 0} onClick={handleSelectAllEntries}>
+                      {isRu ? 'Выбрать все' : 'Select all'}
+                    </DvButton>
+                    <DvButton variant="ghost" size="sm" disabled={scanLoading || scanEntries.length === 0} onClick={handleDeselectAllEntries}>
+                      {isRu ? 'Снять все' : 'Clear'}
+                    </DvButton>
+                  </div>
+                </div>
+
+                {/* Scrollable folder/file checklist */}
+                <div
+                  style={{
+                    flex: 1,
+                    minHeight: '110px',
+                    maxHeight: '220px',
+                    overflowY: 'auto',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px',
+                    paddingRight: '4px',
+                  }}
+                >
+                  {scanLoading ? (
+                    <div style={{ padding: '24px 0', textAlign: 'center', fontSize: '12.5px', color: 'var(--dv-text-muted)' }}>
+                      <i className="fa-solid fa-circle-notch fa-spin" style={{ marginRight: '8px', color: 'var(--dl-accent)' }} />
+                      {isRu ? 'Сканирование файлов сборки...' : 'Scanning pack files...'}
+                    </div>
+                  ) : scanEntries.length === 0 ? (
+                    <div style={{ padding: '24px 0', textAlign: 'center', fontSize: '12.5px', color: 'var(--dv-text-muted)' }}>
+                      {isRu ? 'Папка сборки пуста или не содержит файлов для публикации.' : 'Pack folder is empty or has no publishable files.'}
+                    </div>
+                  ) : (
+                    scanEntries.map((entry) => {
+                      const checked = selectedEntries.has(entry.name);
+                      return (
+                        <label
+                          key={entry.name}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '10px',
+                            padding: '6px 10px',
+                            borderRadius: 'var(--dv-radius-sm)',
+                            border: '1px solid var(--dl-border)',
+                            background: checked ? 'var(--dl-accent-soft)' : 'rgba(255, 255, 255, 0.015)',
+                            cursor: 'pointer',
+                            fontSize: '12.5px',
+                            color: 'var(--dv-text-primary)',
+                          }}
+                        >
+                          <span style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => togglePromoteEntry(entry.name)}
+                              style={{ accentColor: 'var(--dl-accent)', cursor: 'pointer', flexShrink: 0 }}
+                            />
+                            <i
+                              className={entry.isDir ? 'fa-solid fa-folder' : 'fa-regular fa-file'}
+                              style={{
+                                color: entry.isDir ? 'var(--dl-accent)' : 'var(--dv-text-muted)',
+                                width: '14px',
+                                textAlign: 'center',
+                                flexShrink: 0,
+                              }}
+                            />
+                            <span
+                              className="dl-mono"
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                fontWeight: checked ? 600 : 400,
+                              }}
+                            >
+                              {entry.name}
+                            </span>
+                          </span>
+                          <span
+                            className="dl-mono"
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '10px',
+                              fontSize: '11.5px',
+                              color: 'var(--dv-text-muted)',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {entry.isDir && (
+                              <span>
+                                {entry.count} {isRu ? 'ф.' : 'f.'}
+                              </span>
+                            )}
+                            <span style={{ minWidth: '64px', textAlign: 'right', color: checked ? 'var(--dv-text-primary)' : 'var(--dv-text-muted)' }}>
+                              {formatBytes(entry.size)}
+                            </span>
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Live selected summary */}
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px',
+                    paddingTop: '8px',
+                    borderTop: '1px solid var(--dl-border)',
+                    fontSize: '12px',
+                    color: 'var(--dv-text-secondary)',
+                  }}
+                >
+                  <span className="dl-mono" style={{ fontWeight: 600, color: selectedEntries.size === 0 ? 'var(--dv-danger)' : 'var(--dv-text-primary)' }}>
+                    {isRu
+                      ? `Итого выбрано: ${selectedFileCount} файлов / ${formatBytes(selectedTotalBytes)}`
+                      : `Selected total: ${selectedFileCount} files / ${formatBytes(selectedTotalBytes)}`}
+                  </span>
+                  <span style={{ fontSize: '11px', color: 'var(--dv-text-muted)' }}>
+                    {isRu
+                      ? 'Локальные медиа сборки (иконка, фон, видео, логотип) загружаются в assets/ автоматически.'
+                      : 'Local pack media (icon, background, video, logo) is uploaded to assets/ automatically.'}
+                  </span>
+                </div>
+              </div>
+
               <label
                 style={{
                   display: 'flex',
@@ -314,6 +554,7 @@ export default function PromotePackModal({ isOpen, pack, onClose, onSuccess }) {
                   type="checkbox"
                   checked={skipUnchanged}
                   onChange={(e) => setSkipUnchanged(e.target.checked)}
+                  style={{ accentColor: 'var(--dl-accent)', cursor: 'pointer' }}
                 />
                 <span>
                   {isRu
@@ -322,11 +563,11 @@ export default function PromotePackModal({ isOpen, pack, onClose, onSuccess }) {
                 </span>
               </label>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '4px' }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '2px' }}>
                 <DvButton variant="ghost" onClick={onClose}>
                   {isRu ? 'Отмена' : 'Cancel'}
                 </DvButton>
-                <DvButton variant="primary" icon="fa-cloud-arrow-up" disabled={!cleanId} onClick={handlePromote}>
+                <DvButton variant="primary" icon="fa-cloud-arrow-up" disabled={!canPublish} onClick={handlePromote}>
                   {isRu ? 'Опубликовать' : 'Publish'}
                 </DvButton>
               </div>

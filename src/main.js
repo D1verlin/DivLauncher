@@ -4,11 +4,10 @@ try {
 } catch (_) {}
 
 require('dotenv').config();
-const { app, BrowserWindow, ipcMain, protocol, net } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol } = require('electron');
 
 // Задаём AppUserModelId ДО создания окна — иначе уведомления покажут иконку Electron
 app.setAppUserModelId('ru.diverlin.divlauncher');
-const { pathToFileURL } = require('url');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'local-file', privileges: { bypassCSP: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
@@ -24,7 +23,165 @@ const setupClient = require('./core/client');
 const setupServer = require('./core/server');
 const { resolveClientPath } = require('./core/buildsConfig');
 const { normalizeRelPath, safeResolvePath } = require('./core/packSync');
+const { inferContentType } = require('./core/packFilter');
 const { initDiscord, setIdleStatus, setPlayingStatus } = require('./core/discord');
+
+const activeLocalFileStreams = new Set();
+
+function normalizePathForCompare(targetPath) {
+  const resolved = path.resolve(targetPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function releaseLocalFileHandles(dirOrFilePath) {
+  if (!dirOrFilePath) return Promise.resolve(0);
+  const target = normalizePathForCompare(dirOrFilePath);
+  const targetPrefix = target.endsWith(path.sep) ? target : target + path.sep;
+  const closePromises = [];
+
+  for (const entry of Array.from(activeLocalFileStreams)) {
+    const entryPath = normalizePathForCompare(entry.filePath);
+    if (entryPath === target || entryPath.startsWith(targetPrefix)) {
+      closePromises.push(entry.close());
+    }
+  }
+
+  if (closePromises.length === 0) return Promise.resolve(0);
+  return Promise.allSettled(closePromises).then(() => closePromises.length);
+}
+
+function createTrackedFileWebStream(filePath, streamOptions, signal) {
+  const readStream = fs.createReadStream(filePath, streamOptions);
+  let closed = false;
+  let controllerRef = null;
+  let closeResolve = null;
+
+  const closedPromise = new Promise((resolve) => {
+    closeResolve = resolve;
+  });
+
+  const finishTracking = () => {
+    activeLocalFileStreams.delete(entry);
+    if (closeResolve) {
+      closeResolve();
+      closeResolve = null;
+    }
+  };
+
+  const cleanup = (fromError = null) => {
+    if (closed) return;
+    closed = true;
+    activeLocalFileStreams.delete(entry);
+    if (signal) {
+      try { signal.removeEventListener('abort', onAbort); } catch (_) {}
+    }
+    if (!readStream.destroyed) {
+      try { readStream.destroy(); } catch (_) {}
+    }
+    if (controllerRef) {
+      try {
+        if (fromError) {
+          controllerRef.error(fromError);
+        } else {
+          controllerRef.close();
+        }
+      } catch (_) {}
+      controllerRef = null;
+    }
+    setTimeout(finishTracking, 50);
+  };
+
+  const onAbort = () => cleanup();
+
+  const entry = {
+    filePath,
+    stream: readStream,
+    close: () => {
+      cleanup();
+      return closedPromise;
+    },
+  };
+
+  activeLocalFileStreams.add(entry);
+
+  if (signal) {
+    if (signal.aborted) {
+      cleanup();
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  }
+
+  readStream.on('close', finishTracking);
+
+  return new ReadableStream({
+    start(controller) {
+      controllerRef = controller;
+      if (closed) {
+        try { controller.close(); } catch (_) {}
+        controllerRef = null;
+        return;
+      }
+
+      readStream.on('data', (chunk) => {
+        if (closed || !controllerRef) {
+          if (!readStream.destroyed) {
+            try { readStream.destroy(); } catch (_) {}
+          }
+          return;
+        }
+        try {
+          controllerRef.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+          if (controllerRef.desiredSize !== null && controllerRef.desiredSize <= 0) {
+            readStream.pause();
+          }
+        } catch (_) {
+          cleanup();
+        }
+      });
+
+      readStream.on('end', () => {
+        cleanup();
+      });
+
+      readStream.on('error', (err) => {
+        if (closed) return;
+        cleanup(err);
+      });
+    },
+    pull() {
+      if (!closed && readStream.isPaused()) {
+        readStream.resume();
+      }
+    },
+    cancel() {
+      cleanup();
+    },
+  });
+}
+
+function resolveLocalFileRequestPath(requestUrl) {
+  let rawUrl = String(requestUrl || '').replace(/^local-file:\/\//i, '');
+  let decodedPath = rawUrl;
+  try { decodedPath = decodeURIComponent(rawUrl); } catch (_) {}
+  let filePath = decodedPath;
+  if (process.platform === 'win32') {
+    if (/^\/[a-zA-Z][:|]/.test(filePath)) {
+      filePath = filePath.substring(1);
+    }
+    filePath = filePath.replace(/^([a-zA-Z])\|/, '$1:');
+    if (/^[a-zA-Z]\/[^:]/.test(filePath)) {
+      filePath = filePath.charAt(0) + ':/' + filePath.substring(2);
+    }
+  }
+  const normalized = path.normalize(filePath);
+  if (fs.existsSync(normalized)) return normalized;
+  const withoutQuery = normalized.split(/[?#]/)[0];
+  if (withoutQuery && withoutQuery !== normalized && fs.existsSync(withoutQuery)) {
+    return withoutQuery;
+  }
+  return normalized;
+}
 
 let mainWindow;
 
@@ -106,27 +263,106 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  protocol.handle('local-file', (request) => {
+  protocol.handle('local-file', async (request) => {
     try {
-      let rawUrl = request.url.replace(/^local-file:\/\//i, '');
-      let decodedPath = rawUrl;
-      try { decodedPath = decodeURIComponent(rawUrl); } catch (_) {}
-      let filePath = decodedPath;
-      if (process.platform === 'win32') {
-        if (/^\/[a-zA-Z][:|]/.test(filePath)) {
-          filePath = filePath.substring(1);
-        }
-        filePath = filePath.replace(/^([a-zA-Z])\|/, '$1:');
-        if (/^[a-zA-Z]\/[^:]/.test(filePath)) {
-          filePath = filePath.charAt(0) + ':/' + filePath.substring(2);
-        }
+      const normalized = resolveLocalFileRequestPath(request.url);
+      let stat;
+      try {
+        stat = await fs.promises.stat(normalized);
+      } catch (_) {
+        console.warn('[local-file] file not found:', normalized);
+        return new Response('File not found', { status: 404 });
       }
-      const normalized = path.normalize(filePath);
-      if (fs.existsSync(normalized)) {
-        return net.fetch(pathToFileURL(normalized).toString());
+      if (!stat.isFile()) {
+        return new Response('File not found', { status: 404 });
       }
-      console.warn('[local-file] file not found:', normalized);
-      return new Response('File not found', { status: 404 });
+
+      const fileSize = stat.size;
+      const contentType = inferContentType(normalized);
+      const baseHeaders = {
+        'Content-Type': contentType,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-store',
+      };
+
+      if (request.method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            ...baseHeaders,
+            'Content-Length': String(fileSize),
+          },
+        });
+      }
+
+      const rangeHeader = request.headers.get('range');
+      if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+        if (!match) {
+          return new Response(null, {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${fileSize}` },
+          });
+        }
+
+        const startStr = match[1];
+        const endStr = match[2];
+        let start;
+        let end;
+
+        if (startStr === '' && endStr !== '') {
+          const suffixLen = parseInt(endStr, 10);
+          if (isNaN(suffixLen) || suffixLen <= 0 || fileSize === 0) {
+            return new Response(null, {
+              status: 416,
+              headers: { 'Content-Range': `bytes */${fileSize}` },
+            });
+          }
+          start = Math.max(0, fileSize - suffixLen);
+          end = fileSize - 1;
+        } else {
+          start = startStr === '' ? 0 : parseInt(startStr, 10);
+          end = endStr === '' ? fileSize - 1 : parseInt(endStr, 10);
+        }
+
+        if (fileSize === 0 || isNaN(start) || isNaN(end) || start < 0 || start >= fileSize || start > end) {
+          return new Response(null, {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${fileSize}` },
+          });
+        }
+
+        end = Math.min(end, fileSize - 1);
+        const chunkSize = end - start + 1;
+        const webStream = createTrackedFileWebStream(normalized, { start, end }, request.signal);
+        return new Response(webStream, {
+          status: 206,
+          headers: {
+            ...baseHeaders,
+            'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+            'Content-Length': String(chunkSize),
+          },
+        });
+      }
+
+      if (fileSize === 0) {
+        return new Response(new Uint8Array(0), {
+          status: 200,
+          headers: {
+            ...baseHeaders,
+            'Content-Length': '0',
+          },
+        });
+      }
+
+      const webStream = createTrackedFileWebStream(normalized, {}, request.signal);
+      return new Response(webStream, {
+        status: 200,
+        headers: {
+          ...baseHeaders,
+          'Content-Length': String(fileSize),
+        },
+      });
     } catch (err) {
       console.error('[local-file] protocol handle error:', err);
       return new Response('Error loading file', { status: 500 });
@@ -134,7 +370,7 @@ app.whenReady().then(() => {
   });
 
   createWindow();
-  setupClient(ipcMain);
+  setupClient(ipcMain, { releaseLocalFileHandles });
   setupServer(ipcMain, mainWindow);
   initDiscord();
 });

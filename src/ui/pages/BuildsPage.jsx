@@ -55,7 +55,7 @@ function ModpackCard({ pack, isActive, onSelect, onContextMenu, lang, t }) {
         } catch (_) {}
       }
     };
-  }, [pack.bgVideo]);
+  }, []);
 
   return (
     <div
@@ -90,6 +90,7 @@ function ModpackCard({ pack, isActive, onSelect, onContextMenu, lang, t }) {
       {/* Фон карточки (видео или изображение) */}
       {pack.bgVideo ? (
         <video
+          key={pack.bgVideo}
           ref={videoRef}
           autoPlay loop muted playsInline
           src={getSafeBgUrl(pack.bgVideo)}

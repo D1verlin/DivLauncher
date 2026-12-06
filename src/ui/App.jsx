@@ -112,6 +112,7 @@ export default function App() {
   const [officialPacks, setOfficialPacks] = useState([]);
   const [startBgPack, setStartBgPack] = useState(null);
   const [currentPack, setCurrentPack] = useState(null);
+  const [purgingPack, setPurgingPack] = useState(null);
   const [loadingError, setLoadingError] = useState(null);
   const [showInitialPathModal, setShowInitialPathModal] = useState(false);
 
@@ -702,9 +703,11 @@ export default function App() {
         const prevModpacks = modpacks;
         const prevCurrentPack = currentPack;
         const prevLastPackId = localStorage.getItem('launcher_last_pack');
+        const packToDelete = modpacks.find(p => p.id === id) || (currentPack?.id === id ? currentPack : null);
         const remainingPacks = modpacks.filter(p => p.id !== id);
 
-        // Immediately unmount the pack's card & background media so Chromium releases local-file:// handles
+        // Immediately unmount the pack's card & purge its background layer so Chromium releases local-file:// handles
+        setPurgingPack(packToDelete);
         setModpacks(remainingPacks);
         if (currentPack?.id === id) {
           if (remainingPacks.length > 0) {
@@ -720,23 +723,27 @@ export default function App() {
         // Wait briefly for Chromium media/image pipelines to release Windows file handles
         await new Promise((resolve) => setTimeout(resolve, 350));
 
-        const result = await window.electronAPI.deleteCustomPack(id);
-        if (result?.success) {
-          fetchModpacks();
-        } else {
-          // Restore UI state cleanly if deletion failed
-          setModpacks(prevModpacks);
-          setCurrentPack(prevCurrentPack);
-          if (prevLastPackId) {
-            localStorage.setItem('launcher_last_pack', prevLastPackId);
+        try {
+          const result = await window.electronAPI.deleteCustomPack(id);
+          if (result?.success) {
+            fetchModpacks();
           } else {
-            localStorage.removeItem('launcher_last_pack');
+            // Restore UI state cleanly if deletion failed
+            setModpacks(prevModpacks);
+            setCurrentPack(prevCurrentPack);
+            if (prevLastPackId) {
+              localStorage.setItem('launcher_last_pack', prevLastPackId);
+            } else {
+              localStorage.removeItem('launcher_last_pack');
+            }
+            showAlert(
+              lang === 'ru' ? 'Ошибка удаления' : 'Delete Error',
+              result?.error || (lang === 'ru' ? 'Не удалось удалить сборку.' : 'Failed to delete the pack.'),
+              'error'
+            );
           }
-          showAlert(
-            lang === 'ru' ? 'Ошибка удаления' : 'Delete Error',
-            result?.error || (lang === 'ru' ? 'Не удалось удалить сборку.' : 'Failed to delete the pack.'),
-            'error'
-          );
+        } finally {
+          setPurgingPack(null);
         }
       }
     }
@@ -781,6 +788,7 @@ export default function App() {
       pack={activeBgPack}
       animatedBg={animatedBg}
       isStartScreen={isStartScreen}
+      purgePack={purgingPack}
     />
   );
 

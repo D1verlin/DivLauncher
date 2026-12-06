@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useTranslation } from '../utils/i18n';
 import { fetchLoaderVersions } from '../utils/loaderFetcher';
 import { getSafeBgUrl } from '../utils/pathUtils';
@@ -36,6 +36,20 @@ export default function CreatePackPage({ isActive, editPack, onCreate, onBack })
   const [promos, setPromos] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const previewVideoRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      const videoEl = previewVideoRef.current;
+      if (videoEl) {
+        try {
+          videoEl.pause();
+          videoEl.removeAttribute('src');
+          videoEl.load();
+        } catch (_) {}
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (mcVersion && loaderType && loaderType !== 'vanilla') {
@@ -261,7 +275,16 @@ export default function CreatePackPage({ isActive, editPack, onCreate, onBack })
             }}
           >
             {customBgVideo ? (
-              <video src={getSafeBgUrl(customBgVideo)} autoPlay loop muted playsInline style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', zIndex: 0 }} />
+              <video
+                key={customBgVideo}
+                ref={(el) => { previewVideoRef.current = el; }}
+                src={getSafeBgUrl(customBgVideo)}
+                autoPlay
+                loop
+                muted
+                playsInline
+                style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', zIndex: 0 }}
+              />
             ) : (
               <div style={{ position: 'absolute', inset: 0, background: `url('${getSafeBgUrl(previewBg)}') center/cover`, zIndex: 0 }} />
             )}

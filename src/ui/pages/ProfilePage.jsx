@@ -625,6 +625,7 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
   const [capeUrl, setCapeUrl] = useState(null);
   const [loading, setLoading] = useState(true);
   const [uploadStatus, setUploadStatus] = useState(null);
+  const [capeDeleting, setCapeDeleting] = useState(false);
   const [copiedUuid, setCopiedUuid] = useState(false);
 
   useEffect(() => {
@@ -788,6 +789,35 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
       }
     } catch (err) {
       setUploadStatus({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleDeleteCape = async () => {
+    if ((!profile.cape_url && !capeUrl) || capeDeleting) return;
+    if (showConfirm) {
+      const confirmed = await showConfirm(
+        isRu ? 'Удалить плащ?' : 'Delete Cape?',
+        isRu ? 'Вы уверены, что хотите удалить текущий плащ? Он исчезнет из профиля и игры.' : 'Are you sure you want to remove your current cape? It will be removed from your profile and in-game.'
+      );
+      if (!confirmed) return;
+    }
+    setCapeDeleting(true);
+    setUploadStatus(null);
+    try {
+      const result = await window.electronAPI.deleteCape(currentPack?.clientDir, profile.username || profile.name);
+      if (result.success) {
+        setCapeUrl(null);
+        const updatedFields = { cape_url: null };
+        setProfile(prev => ({ ...prev, ...updatedFields }));
+        if (onProfileUpdate) onProfileUpdate(updatedFields);
+        setUploadStatus({ type: 'success', text: isRu ? 'Плащ успешно удалён!' : 'Cape deleted successfully!' });
+      } else {
+        setUploadStatus({ type: 'error', text: result.error || (isRu ? 'Ошибка удаления плаща' : 'Cape delete error') });
+      }
+    } catch (err) {
+      setUploadStatus({ type: 'error', text: err.message });
+    } finally {
+      setCapeDeleting(false);
     }
   };
 
@@ -1394,9 +1424,22 @@ export default function ProfilePage({ profile: initialProfile, isOwnProfile = tr
                           </div>
                         </div>
                       </div>
-                      <DvButton variant="secondary" size="sm" icon="fa-circle-chevron-up" onClick={handleUploadCape}>
-                        {isRu ? 'Загрузить плащ' : 'Upload Cape'}
-                      </DvButton>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <DvButton variant="secondary" size="sm" icon="fa-circle-chevron-up" onClick={handleUploadCape} disabled={capeDeleting}>
+                          {isRu ? 'Загрузить плащ' : 'Upload Cape'}
+                        </DvButton>
+                        {(profile.cape_url || capeUrl) && (
+                          <DvButton
+                            variant="danger"
+                            size="sm"
+                            icon="fa-trash-can"
+                            loading={capeDeleting}
+                            onClick={handleDeleteCape}
+                          >
+                            {isRu ? 'Удалить плащ' : 'Delete Cape'}
+                          </DvButton>
+                        )}
+                      </div>
                     </GlassPanel>
                   </>
                 )}

@@ -70,6 +70,14 @@ const ALWAYS_EXCLUDED_FILES = new Set([
   'desktop.ini',
 ]);
 
+const PROMOTE_BLOCKED_DIRS = new Set([
+  'saves',
+  'logs',
+  'screenshots',
+  'crash-reports',
+  'backups',
+]);
+
 const PROMOTE_EXCLUDED_FILES = new Set([
   'divpack.json',
   'pack_version.txt',
@@ -188,7 +196,16 @@ function shouldPruneDir(relPath, options = {}) {
     if (lower.startsWith(`${excluded}/`)) return true;
   }
 
-  // Explicit Export Picker allowlist: ONLY include top-level entries the user checked.
+  // For official R2 promote: ALWAYS prune packSync.js blocked directories
+  // (saves, logs, screenshots, crash-reports, backups) even if listed in selectedTopLevel.
+  if (options.forPromote) {
+    const topLevel = lower.split('/')[0];
+    if (PROMOTE_BLOCKED_DIRS.has(topLevel)) {
+      return true;
+    }
+  }
+
+  // Explicit Export / Promote Picker allowlist: ONLY include top-level entries the user checked.
   const selectedSet = toSelectedTopLevelSet(options.selectedTopLevel);
   if (selectedSet !== null) {
     const topLevel = lower.split('/')[0];
@@ -202,13 +219,7 @@ function shouldPruneDir(relPath, options = {}) {
   }
 
   if (options.forPromote) {
-    // For official R2 promote: also prune saves & screenshots (assets already pruned above)
-    if (
-      lower === 'saves' || lower.startsWith('saves/') ||
-      lower === 'screenshots' || lower.startsWith('screenshots/')
-    ) {
-      return true;
-    }
+    // Blocked dirs already pruned above
     return false;
   }
 
@@ -457,6 +468,8 @@ function inferContentType(filePathOrKey) {
 module.exports = {
   ALWAYS_EXCLUDED_DIRS,
   ALWAYS_EXCLUDED_FILES,
+  PROMOTE_BLOCKED_DIRS,
+  PROMOTE_EXCLUDED_FILES,
   DEFAULT_EXPORT_WHITELIST,
   OPTIONAL_CATEGORIES,
   STORE_ONLY_EXTENSIONS,
