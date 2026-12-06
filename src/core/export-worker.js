@@ -67,6 +67,21 @@ try {
     }
   }
 
+  // Normalize selectedTopLevel into a Set of lowercase top-level entry names (if provided)
+  let selectedTopLevelSet = null;
+  if (options.selectedTopLevel !== undefined && options.selectedTopLevel !== null) {
+    selectedTopLevelSet = new Set();
+    const selIter = options.selectedTopLevel instanceof Set
+      ? options.selectedTopLevel
+      : Array.isArray(options.selectedTopLevel)
+        ? options.selectedTopLevel
+        : [];
+    for (const item of selIter) {
+      const norm = normalizeRelPath(String(item || '')).toLowerCase();
+      if (norm) selectedTopLevelSet.add(norm.split('/')[0]);
+    }
+  }
+
   const filterOptions = {
     isOfficial: Boolean(isOfficial),
     includeSaves: Boolean(options.includeSaves),
@@ -75,6 +90,7 @@ try {
     includeShaderpacks: Boolean(options.includeShaderpacks),
     forPromote: Boolean(options.forPromote),
     excludeRelPaths: excludeSet,
+    ...(selectedTopLevelSet !== null ? { selectedTopLevel: selectedTopLevelSet } : {}),
   };
 
   const hasDivpackOverride = divpackOverrideJson !== undefined && divpackOverrideJson !== null;

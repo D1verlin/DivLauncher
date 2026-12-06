@@ -6,10 +6,12 @@ const path = require('node:path');
 const {
   ALWAYS_EXCLUDED_DIRS,
   ALWAYS_EXCLUDED_FILES,
+  DEFAULT_EXPORT_WHITELIST,
   OPTIONAL_CATEGORIES,
   STORE_ONLY_EXTENSIONS,
   PACK_MEDIA_PROPS,
   normalizeRelPath,
+  isDefaultExportEntry,
   shouldPruneDir,
   shouldExcludeFile,
   isStoreOnlyFile,
@@ -22,6 +24,7 @@ const {
 test('exports expected constants', () => {
   assert.ok(ALWAYS_EXCLUDED_DIRS instanceof Set);
   assert.ok(ALWAYS_EXCLUDED_FILES instanceof Set);
+  assert.ok(DEFAULT_EXPORT_WHITELIST instanceof Set);
   assert.deepEqual(OPTIONAL_CATEGORIES, ['saves', 'screenshots', 'resourcepacks', 'shaderpacks']);
   assert.ok(STORE_ONLY_EXTENSIONS instanceof Set);
 });
@@ -34,40 +37,122 @@ test('normalizeRelPath normalizes slashes and strips leading ./ or /', () => {
   assert.equal(normalizeRelPath(null), '');
 });
 
-test('shouldPruneDir prunes engine, cache, log, and backup directories', () => {
+test('shouldPruneDir prunes engine, cache, log, assets, and backup/junk directories', () => {
   const mustPrune = [
     'versions',
     'versions/1.20.1',
     'libraries',
     'runtime',
     'natives',
-    'logs',
-    'crash-reports',
-    'backups',
-    '.fabric',
-    '.mixin.out',
-    'cache',
-    'webcache2',
-    'Distant_Horizons_server_data',
-    'journeymap/data',
-    'XaeroWorldMap',
-    'CustomSkinLoader/caches',
+    'bin',
+    'assets',
     'assets/indexes',
     'assets/objects',
     'assets/skins',
     'assets/virtual',
     'assets/log_configs',
+    'logs',
+    'crash-reports',
+    'debug',
+    'backups',
+    'simplebackups',
+    'XaeroWaypoints_BACKUP240807',
+    'XaeroWaypoints',
+    'XaeroWorldMap',
+    'journeymap',
+    'journeymap/data',
+    'local',
+    'scratch_ic2',
+    '.fabric',
+    '.mixin.out',
+    '.connector',
+    'cache',
+    '.cache',
+    'cachedImages',
+    'webcache',
+    'webcache2',
+    'temp',
+    'downloads',
+    'Distant_Horizons_server_data',
+    'CustomSkinLoader/caches',
   ];
 
   for (const dir of mustPrune) {
     assert.equal(shouldPruneDir(dir), true, `Expected ${dir} to be pruned`);
   }
 
-  // Root assets/ is kept for custom pack UI media during standard export
-  assert.equal(shouldPruneDir('assets'), false);
   assert.equal(shouldPruneDir('mods'), false);
   assert.equal(shouldPruneDir('config'), false);
   assert.equal(shouldPruneDir('kubejs'), false);
+  assert.equal(shouldPruneDir('defaultconfigs'), false);
+});
+
+test('isDefaultExportEntry checks whitelist and official pack exclusions', () => {
+  assert.equal(isDefaultExportEntry('mods', false), true);
+  assert.equal(isDefaultExportEntry('config', false), true);
+  assert.equal(isDefaultExportEntry('defaultconfigs', false), true);
+  assert.equal(isDefaultExportEntry('kubejs', false), true);
+  assert.equal(isDefaultExportEntry('scripts', false), true);
+  assert.equal(isDefaultExportEntry('datapacks', false), true);
+  assert.equal(isDefaultExportEntry('global_packs', false), true);
+  assert.equal(isDefaultExportEntry('patchouli_books', false), true);
+  assert.equal(isDefaultExportEntry('openloader', false), true);
+  assert.equal(isDefaultExportEntry('paxi', false), true);
+  assert.equal(isDefaultExportEntry('options.txt', false), true);
+  assert.equal(isDefaultExportEntry('servers.dat', false), true);
+
+  // Official packs do not select mods/config by default
+  assert.equal(isDefaultExportEntry('mods', true), false);
+  assert.equal(isDefaultExportEntry('config', true), false);
+  assert.equal(isDefaultExportEntry('options.txt', true), true);
+
+  // Junk / optional dirs are unchecked by default
+  assert.equal(isDefaultExportEntry('simplebackups', false), false);
+  assert.equal(isDefaultExportEntry('saves', false), false);
+  assert.equal(isDefaultExportEntry('screenshots', false), false);
+  assert.equal(isDefaultExportEntry('resourcepacks', false), false);
+  assert.equal(isDefaultExportEntry('shaderpacks', false), false);
+  assert.equal(isDefaultExportEntry('scratch_ic2', false), false);
+  assert.equal(isDefaultExportEntry('local', false), false);
+  assert.equal(isDefaultExportEntry('tlm_custom_pack', false), false);
+  assert.equal(isDefaultExportEntry('XaeroWaypoints_BACKUP240807', false), false);
+});
+
+test('selectedTopLevel strictly restricts export to checked top-level entries while hard-pruning engine dirs', () => {
+  const opts = { selectedTopLevel: ['mods', 'config', 'options.txt', 'tlm_custom_pack'] };
+
+  // Checked entries are included
+  assert.equal(shouldPruneDir('mods', opts), false);
+  assert.equal(shouldPruneDir('config/sub', opts), false);
+  assert.equal(shouldPruneDir('tlm_custom_pack', opts), false);
+  assert.equal(shouldExcludeFile('mods/sodium.jar', opts), false);
+  assert.equal(shouldExcludeFile('config/iris.properties', opts), false);
+  assert.equal(shouldExcludeFile('options.txt', opts), false);
+  assert.equal(shouldExcludeFile('tlm_custom_pack/pack.mcmeta', opts), false);
+
+  // Unchecked entries are excluded
+  assert.equal(shouldPruneDir('simplebackups', opts), true);
+  assert.equal(shouldPruneDir('saves', opts), true);
+  assert.equal(shouldPruneDir('scratch_ic2', opts), true);
+  assert.equal(shouldPruneDir('local', opts), true);
+  assert.equal(shouldPruneDir('forge', opts), true);
+  assert.equal(shouldExcludeFile('simplebackups/world.zip', opts), true);
+  assert.equal(shouldExcludeFile('servers.dat', opts), true);
+  assert.equal(shouldExcludeFile('random.txt', opts), true);
+
+  // Hard-excluded engine/assets dirs remain pruned even if explicitly listed in selectedTopLevel
+  const withAssets = { selectedTopLevel: ['assets', 'logs', 'cache', 'saves'] };
+  assert.equal(shouldPruneDir('assets', withAssets), true);
+  assert.equal(shouldExcludeFile('assets/objects/ab/1234', withAssets), true);
+  assert.equal(shouldPruneDir('logs', withAssets), true);
+  assert.equal(shouldPruneDir('cache', withAssets), true);
+  // Explicitly checked saves IS included
+  assert.equal(shouldPruneDir('saves', withAssets), false);
+  assert.equal(shouldExcludeFile('saves/world/level.dat', withAssets), false);
+
+  // Empty selectedTopLevel excludes everything
+  assert.equal(shouldPruneDir('mods', { selectedTopLevel: [] }), true);
+  assert.equal(shouldExcludeFile('options.txt', { selectedTopLevel: [] }), true);
 });
 
 test('shouldPruneDir respects optional category flags', () => {
@@ -97,6 +182,11 @@ test('shouldPruneDir handles forPromote flag', () => {
   assert.equal(shouldPruneDir('screenshots', { forPromote: true }), true);
   assert.equal(shouldPruneDir('logs', { forPromote: true }), true);
   assert.equal(shouldPruneDir('libraries', { forPromote: true }), true);
+  assert.equal(shouldPruneDir('simplebackups', { forPromote: true }), true);
+  assert.equal(shouldPruneDir('XaeroWaypoints_BACKUP240807', { forPromote: true }), true);
+  assert.equal(shouldPruneDir('scratch_ic2', { forPromote: true }), true);
+  assert.equal(shouldPruneDir('local', { forPromote: true }), true);
+  assert.equal(shouldPruneDir('journeymap', { forPromote: true }), true);
 
   assert.equal(shouldPruneDir('mods', { forPromote: true }), false);
   assert.equal(shouldPruneDir('config', { forPromote: true }), false);
@@ -108,17 +198,21 @@ test('shouldPruneDir handles forPromote flag', () => {
   assert.equal(shouldPruneDir('datapacks', { forPromote: true }), false);
 });
 
-test('shouldExcludeFile excludes parent pruned dirs, ephemeral files, logs, and tmp files', () => {
+test('shouldExcludeFile excludes parent pruned dirs, ephemeral files, logs, junk, and tmp files', () => {
   assert.equal(shouldExcludeFile('logs/latest.log'), true);
   assert.equal(shouldExcludeFile('saves/world/level.dat'), true);
   assert.equal(shouldExcludeFile('saves/world/level.dat', { includeSaves: true }), false);
   assert.equal(shouldExcludeFile('.divlauncher-sync.json'), true);
+  assert.equal(shouldExcludeFile('divpack.json'), true);
+  assert.equal(shouldExcludeFile('pack_version.txt'), true);
+  assert.equal(shouldExcludeFile('patchouli_data.json'), true);
+  assert.equal(shouldExcludeFile('win_event123.txt'), true);
+  assert.equal(shouldExcludeFile('win_event_log.txt'), true);
   assert.equal(shouldExcludeFile('usercache.json'), true);
   assert.equal(shouldExcludeFile('hs_err_pid12345.log'), true);
   assert.equal(shouldExcludeFile('config/temp.tmp'), true);
   assert.equal(shouldExcludeFile('debug.log'), true);
-  assert.equal(shouldExcludeFile('pack_version.txt', { isOfficial: true }), true);
-  assert.equal(shouldExcludeFile('assets/bg.png'), false);
+  assert.equal(shouldExcludeFile('assets/bg.png'), true);
   assert.equal(shouldExcludeFile('assets/objects/ab/abcdef'), true);
   assert.equal(shouldExcludeFile('mods/sodium.jar'), false);
   assert.equal(shouldExcludeFile('config/sodium-options.json'), false);

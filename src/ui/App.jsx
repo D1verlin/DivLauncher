@@ -17,6 +17,10 @@ import ChatPage from './pages/ChatPage';
 import PackSettingsPage from './pages/PackSettingsPage';
 import InitialPathModal from './components/InitialPathModal';
 import PromotePackModal from './components/PromotePackModal';
+import BackgroundLayer, {
+  getEligibleOfficialBgPacks,
+  pickRandomOfficialBgPack,
+} from './components/BackgroundLayer';
 import {
   ToastStack,
   InlineConfirmBar,
@@ -25,7 +29,7 @@ import {
   detectAlertType,
   initLauncherTheme,
 } from './components/dv';
-import { getSafeBgUrl, getAvatarUrl, DEFAULT_BG } from './utils/pathUtils';
+import { getAvatarUrl } from './utils/pathUtils';
 import { useTranslation } from './utils/i18n';
 import { setLoadedBadges } from './utils/badgeHelper';
 import appIcon from '../../icon.png';
@@ -105,6 +109,8 @@ export default function App() {
   const [importExportTab, setImportExportTab] = useState('import');
   const [importExportPackId, setImportExportPackId] = useState('');
   const [modpacks, setModpacks] = useState([]);
+  const [officialPacks, setOfficialPacks] = useState([]);
+  const [startBgPack, setStartBgPack] = useState(null);
   const [currentPack, setCurrentPack] = useState(null);
   const [loadingError, setLoadingError] = useState(null);
   const [showInitialPathModal, setShowInitialPathModal] = useState(false);
@@ -452,6 +458,9 @@ export default function App() {
     setProfile(null);
     localStorage.removeItem('launcher_username');
     setCurrentPage('client');
+    setStartBgPack((prev) =>
+      pickRandomOfficialBgPack(officialPacks, { animatedBg, excludeId: prev?.id }) || prev
+    );
   };
 
   useEffect(() => {
@@ -548,6 +557,34 @@ export default function App() {
     return () => window.removeEventListener('settings-changed', handleSettingsUpdate);
   }, []);
 
+  // Загружаем официальные сборки сразу при старте (до авторизации) для случайного фона стартового экрана
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${MODPACKS_URL}?t=${Date.now()}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !Array.isArray(data)) return;
+        setOfficialPacks(data);
+        setStartBgPack((prev) =>
+          prev ||
+          pickRandomOfficialBgPack(data, {
+            animatedBg: localStorage.getItem('launcher_animated_bg') !== 'false',
+          })
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const eligibleStartBgCount = getEligibleOfficialBgPacks(officialPacks, animatedBg).length;
+  const handleShuffleStartBg = useCallback(() => {
+    setStartBgPack((prev) =>
+      pickRandomOfficialBgPack(officialPacks, { animatedBg, excludeId: prev?.id }) || prev
+    );
+  }, [officialPacks, animatedBg]);
+
   const fetchModpacks = () => {
     setLoadingError(null);
     if (profile?.isOffline) {
@@ -586,6 +623,10 @@ export default function App() {
         return res.json();
       })
       .then(async remoteData => {
+        if (Array.isArray(remoteData)) {
+          setOfficialPacks(remoteData);
+          setStartBgPack((prev) => prev || pickRandomOfficialBgPack(remoteData, { animatedBg }));
+        }
         let localData = [];
         if (window.electronAPI && window.electronAPI.getCustomPacks) {
           try {
@@ -706,43 +747,16 @@ export default function App() {
     }
   }, [profile, authLoading]);
 
-  const activeBgImage = (currentPack && currentPack.bgImage && currentPack.bgImage.trim())
-    ? getSafeBgUrl(currentPack.bgImage)
-    : DEFAULT_BG;
+  const isStartScreen = !profile;
+  const activeBgPack = isStartScreen ? startBgPack : currentPack;
 
   // Фиксированный фоновый слой — НЕ создает backdrop root для дочерних панелей!
   const renderBackgroundLayer = () => (
-    <div
-      className="dl-bg-layer"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 0,
-        pointerEvents: 'none',
-        borderRadius: 'var(--dv-radius-lg)',
-        overflow: 'hidden',
-      }}
-    >
-      {currentPack?.bgVideo && animatedBg ? (
-        <>
-          <video
-            key={currentPack.id + '_video'}
-            src={getSafeBgUrl(currentPack.bgVideo)}
-            autoPlay loop muted playsInline
-            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-          />
-          <div style={{ position: 'absolute', inset: 0, background: 'var(--dl-scrim)' }} />
-        </>
-      ) : (
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            background: `var(--dl-scrim), url('${activeBgImage}') center/cover`,
-          }}
-        />
-      )}
-    </div>
+    <BackgroundLayer
+      pack={activeBgPack}
+      animatedBg={animatedBg}
+      isStartScreen={isStartScreen}
+    />
   );
 
   // Экран первичной настройки папки сборок
@@ -835,6 +849,8 @@ export default function App() {
               if (prof.newToken) window.electronAPI?.setAuthToken?.(prof.newToken);
             }}
             onShowUpdatePage={() => setCurrentPage('update')}
+            bgPack={startBgPack}
+            onShuffleBg={eligibleStartBgCount > 1 ? handleShuffleStartBg : undefined}
           />
         </div>
       </div>

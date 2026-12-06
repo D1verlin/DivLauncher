@@ -23,7 +23,7 @@ function SmoothReveal({ show, children }) {
   );
 }
 
-export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
+export default function LoginPage({ onLoginSuccess, onShowUpdatePage, bgPack, onShuffleBg }) {
   const { lang, t } = useTranslation();
   const [loginMode, setLoginMode] = useState('login'); // 'login' | 'register' | 'offline'
   const [username, setUsername] = useState('');
@@ -302,13 +302,51 @@ export default function LoginPage({ onLoginSuccess, onShowUpdatePage }) {
           </div>
         </div>
 
-        {onShowUpdatePage ? (
-          <div>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+          {onShowUpdatePage && (
             <DvButton variant="secondary" size="sm" icon="fa-arrows-rotate" onClick={onShowUpdatePage}>
               {isRu ? 'Обновления лаунчера' : 'Launcher Updates'}
             </DvButton>
-          </div>
-        ) : <div />}
+          )}
+          {bgPack?.name && (
+            <button
+              type="button"
+              className="dl-glass"
+              onClick={onShuffleBg}
+              disabled={!onShuffleBg}
+              title={
+                onShuffleBg
+                  ? (isRu ? 'Сменить фон на другую официальную сборку' : 'Switch to another official modpack background')
+                  : undefined
+              }
+              style={{
+                height: '32px',
+                padding: '0 11px',
+                borderRadius: 'var(--dv-radius-sm)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '7px',
+                fontSize: '11.5px',
+                fontWeight: 600,
+                color: 'var(--dv-text-secondary)',
+                cursor: onShuffleBg ? 'pointer' : 'default',
+                transition: 'border-color var(--dv-duration-fast) var(--dv-ease), color var(--dv-duration-fast) var(--dv-ease)',
+              }}
+            >
+              <i
+                className={`fa-solid ${bgPack.bgVideo ? 'fa-film' : 'fa-image'}`}
+                style={{ fontSize: '10.5px', color: 'var(--dl-accent)' }}
+              />
+              <span>{bgPack.name}</span>
+              {onShuffleBg && (
+                <i
+                  className="fa-solid fa-shuffle"
+                  style={{ fontSize: '10px', color: 'var(--dv-text-muted)', marginLeft: '2px' }}
+                />
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Правая стеклянная карточка авторизации с плавным изменением высоты */}

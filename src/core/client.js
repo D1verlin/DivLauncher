@@ -19,6 +19,9 @@ const {
 } = require('./packSync');
 const {
   PACK_MEDIA_PROPS,
+  ALWAYS_EXCLUDED_DIRS,
+  DEFAULT_EXPORT_WHITELIST,
+  isDefaultExportEntry,
   shouldPruneDir,
   shouldExcludeFile,
   normalizeRelPath: filterNormalizeRelPath,
@@ -3575,12 +3578,17 @@ module.exports = function(ipcMain) {
         const workerPath = path.join(__dirname, 'export-worker.js');
         sysLog(`[IPC export-custom-pack] spawning worker thread for zipping. workerPath: ${workerPath}`);
 
+        const isOfficialPack = !packToExport.isCustom;
+        const defaultSelectedTopLevel = Array.from(DEFAULT_EXPORT_WHITELIST).filter(
+          (name) => !(isOfficialPack && (name === 'mods' || name === 'config'))
+        );
+
         const worker = new Worker(workerPath, {
           workerData: {
             clientPath,
             filePath,
-            isOfficial: !packToExport.isCustom,
-            options: {},
+            isOfficial: isOfficialPack,
+            options: { selectedTopLevel: defaultSelectedTopLevel },
             divpackOverrideJson,
             extraFiles
           }
@@ -4236,73 +4244,99 @@ module.exports = function(ipcMain) {
       }
       const clientPath = resolveClientPath(packToScan.clientDir);
       if (!fs.existsSync(clientPath)) {
-        return {
-          success: true,
-          categories: {
-            core: { size: 0, count: 0 },
-            mods: { size: 0, count: 0 },
-            saves: { size: 0, count: 0 },
-            screenshots: { size: 0, count: 0 },
-            resourcepacks: { size: 0, count: 0 },
-            shaderpacks: { size: 0, count: 0 }
-          }
-        };
+        return { success: true, entries: [] };
       }
 
       const isOfficial = !packToScan.isCustom;
-      const scanOpts = {
-        isOfficial,
-        includeSaves: true,
-        includeScreenshots: true,
-        includeResourcepacks: true,
-        includeShaderpacks: true
-      };
+      let topLevelItems;
+      try {
+        topLevelItems = fs.readdirSync(clientPath, { withFileTypes: true });
+      } catch (err) {
+        return { success: false, error: err.message };
+      }
 
-      const categories = {
-        core: { size: 0, count: 0 },
-        mods: { size: 0, count: 0 },
-        saves: { size: 0, count: 0 },
-        screenshots: { size: 0, count: 0 },
-        resourcepacks: { size: 0, count: 0 },
-        shaderpacks: { size: 0, count: 0 }
-      };
+      const entries = [];
 
-      function walk(currentDir, relPrefix) {
-        let entries;
-        try {
-          entries = fs.readdirSync(currentDir, { withFileTypes: true });
-        } catch {
-          return;
-        }
-        for (const entry of entries) {
-          const fullPath = path.join(currentDir, entry.name);
-          const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-          if (entry.isDirectory()) {
-            if (shouldPruneDir(relPosix, scanOpts)) continue;
-            walk(fullPath, relPosix);
-          } else if (entry.isFile()) {
-            if (shouldExcludeFile(relPosix, scanOpts)) continue;
-            let size = 0;
-            try {
-              size = fs.statSync(fullPath).size;
-            } catch {
-              continue;
-            }
-            const lower = filterNormalizeRelPath(relPosix).toLowerCase();
-            let cat = 'core';
-            if (lower.startsWith('saves/')) cat = 'saves';
-            else if (lower.startsWith('screenshots/')) cat = 'screenshots';
-            else if (lower.startsWith('resourcepacks/')) cat = 'resourcepacks';
-            else if (lower.startsWith('shaderpacks/')) cat = 'shaderpacks';
-            else if (lower.startsWith('mods/')) cat = 'mods';
-            categories[cat].size += size;
-            categories[cat].count += 1;
+      const calcDirStats = (dirPath, topName) => {
+        let size = 0;
+        let count = 0;
+        const entryFilterOpts = { selectedTopLevel: [topName.toLowerCase()] };
+
+        const walk = (currentDir, relPrefix) => {
+          let items;
+          try {
+            items = fs.readdirSync(currentDir, { withFileTypes: true });
+          } catch {
+            return;
           }
+          for (const item of items) {
+            const fullPath = path.join(currentDir, item.name);
+            const relPosix = `${relPrefix}/${item.name}`;
+            if (item.isDirectory()) {
+              if (shouldPruneDir(relPosix, entryFilterOpts)) continue;
+              walk(fullPath, relPosix);
+            } else if (item.isFile()) {
+              if (shouldExcludeFile(relPosix, entryFilterOpts)) continue;
+              try {
+                size += fs.statSync(fullPath).size;
+                count += 1;
+              } catch {}
+            }
+          }
+        };
+
+        walk(dirPath, topName);
+        return { size, count };
+      };
+
+      for (const item of topLevelItems) {
+        const lowerName = item.name.toLowerCase();
+        const fullPath = path.join(clientPath, item.name);
+
+        if (item.isDirectory()) {
+          // Skip hard-excluded engine/runtime/cache/assets directories
+          if (ALWAYS_EXCLUDED_DIRS.has(lowerName)) continue;
+          const { size, count } = calcDirStats(fullPath, item.name);
+          entries.push({
+            name: item.name,
+            isDir: true,
+            size,
+            count,
+            defaultSelected: isDefaultExportEntry(item.name, isOfficial)
+          });
+        } else if (item.isFile()) {
+          // Skip auto-managed & junk files (divpack.json, .divlauncher-sync.json, win_event*.txt, *.log, etc.)
+          if (shouldExcludeFile(item.name, { selectedTopLevel: [lowerName] })) continue;
+          let size = 0;
+          try {
+            size = fs.statSync(fullPath).size;
+          } catch {
+            continue;
+          }
+          entries.push({
+            name: item.name,
+            isDir: false,
+            size,
+            count: 1,
+            defaultSelected: isDefaultExportEntry(item.name, isOfficial)
+          });
         }
       }
 
-      walk(clientPath, '');
-      return { success: true, categories };
+      entries.sort((a, b) => {
+        if (a.defaultSelected !== b.defaultSelected) {
+          return a.defaultSelected ? -1 : 1;
+        }
+        if (a.isDir !== b.isDir) {
+          return a.isDir ? -1 : 1;
+        }
+        if (b.size !== a.size) {
+          return b.size - a.size;
+        }
+        return a.name.localeCompare(b.name);
+      });
+
+      return { success: true, entries };
     } catch (err) {
       return { success: false, error: err.message };
     }
@@ -4362,24 +4396,47 @@ module.exports = function(ipcMain) {
       const clientPath = resolveClientPath(packToExport.clientDir);
       if (!fs.existsSync(clientPath)) return { success: false, error: 'Директория клиента не найдена' };
 
+      const isOfficial = !packToExport.isCustom;
+
+      let selectedTopLevel;
+      if (Array.isArray(options?.selectedEntries)) {
+        selectedTopLevel = options.selectedEntries
+          .map((e) => filterNormalizeRelPath(String(e || '')).toLowerCase().split('/')[0])
+          .filter(Boolean);
+      } else {
+        // Legacy fallback: only default whitelist (+ any explicitly enabled optional flags)
+        const fallbackSet = new Set();
+        for (const name of DEFAULT_EXPORT_WHITELIST) {
+          if (isOfficial && (name === 'mods' || name === 'config')) continue;
+          fallbackSet.add(name);
+        }
+        if (options?.includeSaves) fallbackSet.add('saves');
+        if (options?.includeScreenshots) fallbackSet.add('screenshots');
+        if (options?.includeResourcepacks) fallbackSet.add('resourcepacks');
+        if (options?.includeShaderpacks) fallbackSet.add('shaderpacks');
+        selectedTopLevel = Array.from(fallbackSet);
+      }
+      const selectedTopLevelSet = new Set(selectedTopLevel);
+
       const exportOptions = {
         smartExport: options?.smartExport !== false,
-        includeSaves: Boolean(options?.includeSaves),
-        includeScreenshots: Boolean(options?.includeScreenshots),
-        includeResourcepacks: Boolean(options?.includeResourcepacks),
-        includeShaderpacks: Boolean(options?.includeShaderpacks)
+        includeSaves: selectedTopLevelSet.has('saves'),
+        includeScreenshots: selectedTopLevelSet.has('screenshots'),
+        includeResourcepacks: selectedTopLevelSet.has('resourcepacks'),
+        includeShaderpacks: selectedTopLevelSet.has('shaderpacks'),
+        selectedTopLevel
       };
 
-      const isOfficial = !packToExport.isCustom;
       activeExport = { controller, worker: null, filePath, canceled: false };
 
       const remoteFiles = [];
       const excludeRelPaths = new Set();
 
       if (exportOptions.smartExport && !isOfficial) {
-        const candidateDirs = ['mods'];
-        if (exportOptions.includeResourcepacks) candidateDirs.push('resourcepacks');
-        if (exportOptions.includeShaderpacks) candidateDirs.push('shaderpacks');
+        const candidateDirs = [];
+        if (selectedTopLevelSet.has('mods')) candidateDirs.push('mods');
+        if (selectedTopLevelSet.has('resourcepacks')) candidateDirs.push('resourcepacks');
+        if (selectedTopLevelSet.has('shaderpacks')) candidateDirs.push('shaderpacks');
 
         const candidates = [];
         for (const subDir of candidateDirs) {

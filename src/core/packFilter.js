@@ -5,18 +5,21 @@ const PACK_MEDIA_PROPS = ['bgImage', 'bgVideo', 'icon', 'logo'];
 
 const OPTIONAL_CATEGORIES = ['saves', 'screenshots', 'resourcepacks', 'shaderpacks'];
 
+// Hard-excluded engine, runtime, cache, and Minecraft assets directories.
+// Never shown in the Export Picker and never exported or promoted.
+// Note: custom pack UI media (icon/bgImage/bgVideo/logo) is bundled separately via extraFiles.
 const ALWAYS_EXCLUDED_DIRS = new Set([
-  // Minecraft engine / runtime
+  // Minecraft engine / runtime / vanilla assets
   'versions',
   'libraries',
   'runtime',
   'natives',
   'bin',
-  // Logs, crash reports, backups, temp
+  'assets',
+  // Logs, crash reports, debug, temp
   'logs',
   'crash-reports',
   'debug',
-  'backups',
   'temp',
   'downloads',
   'telemetry',
@@ -29,25 +32,32 @@ const ALWAYS_EXCLUDED_DIRS = new Set([
   'cachedimages',
   'webcache',
   'webcache2',
-  'distant_horizons_server_data',
-  'journeymap/data',
-  'xaero',
-  'xaerowaypoints',
-  'xaeroworldmap',
   'customskinloader/caches',
-  'replay_recordings',
 ]);
 
-const EXPORT_EXCLUDED_ASSET_SUBDIRS = new Set([
-  'assets/indexes',
-  'assets/objects',
-  'assets/skins',
-  'assets/virtual',
-  'assets/log_configs',
+// Top-level entries checked ON by default in the Export Picker.
+const DEFAULT_EXPORT_WHITELIST = new Set([
+  // Dirs
+  'mods',
+  'config',
+  'defaultconfigs',
+  'kubejs',
+  'scripts',
+  'datapacks',
+  'global_packs',
+  'patchouli_books',
+  'openloader',
+  'paxi',
+  // Files
+  'options.txt',
+  'servers.dat',
 ]);
 
 const ALWAYS_EXCLUDED_FILES = new Set([
   '.divlauncher-sync.json',
+  'divpack.json',
+  'pack_version.txt',
+  'patchouli_data.json',
   'usercache.json',
   'usernamecache.json',
   'realms_persistence.json',
@@ -98,6 +108,73 @@ function normalizeRelPath(relPath) {
 }
 
 /**
+ * Returns true if the given top-level entry name should be checked ON by default in the Export Picker.
+ */
+function isDefaultExportEntry(name, isOfficial = false) {
+  if (!name || typeof name !== 'string') return false;
+  const lower = normalizeRelPath(name).toLowerCase();
+  if (!lower) return false;
+  if (isOfficial && (lower === 'mods' || lower === 'config')) {
+    return false;
+  }
+  return DEFAULT_EXPORT_WHITELIST.has(lower);
+}
+
+/**
+ * Normalizes options.selectedTopLevel (Array or Set of top-level entry names) into a lowercase Set.
+ * Returns null if selectedTopLevel is not provided.
+ */
+function toSelectedTopLevelSet(selectedTopLevel) {
+  if (selectedTopLevel === undefined || selectedTopLevel === null) return null;
+  if (selectedTopLevel instanceof Set) {
+    const out = new Set();
+    for (const item of selectedTopLevel) {
+      const norm = normalizeRelPath(String(item || '')).toLowerCase();
+      if (norm) out.add(norm.split('/')[0]);
+    }
+    return out;
+  }
+  if (Array.isArray(selectedTopLevel)) {
+    const out = new Set();
+    for (const item of selectedTopLevel) {
+      const norm = normalizeRelPath(String(item || '')).toLowerCase();
+      if (norm) out.add(norm.split('/')[0]);
+    }
+    return out;
+  }
+  return null;
+}
+
+/**
+ * Returns true if a normalized lowercase directory path matches backup/mod-junk patterns
+ * (excluded for promote and default-unchecked in Export Picker).
+ */
+function isBackupOrJunkDir(lowerPath) {
+  const segments = lowerPath.split('/');
+  const top = segments[0];
+  if (
+    top === 'simplebackups' ||
+    top === 'backups' ||
+    /backup/i.test(top) ||
+    top === 'xaero' ||
+    top.startsWith('xaerowaypoints') ||
+    top.startsWith('xaeroworldmap') ||
+    top === 'journeymap' ||
+    top === 'local' ||
+    top.startsWith('scratch_') ||
+    top === 'distant_horizons_server_data' ||
+    top === 'replay_recordings'
+  ) {
+    return true;
+  }
+  for (let i = 1; i < segments.length; i++) {
+    const seg = segments[i];
+    if (seg === 'simplebackups' || seg === 'backups') return true;
+  }
+  return false;
+}
+
+/**
  * Returns true if the given relative directory path should be pruned (skipped before recursing).
  */
 function shouldPruneDir(relPath, options = {}) {
@@ -105,29 +182,34 @@ function shouldPruneDir(relPath, options = {}) {
   if (!norm) return false;
   const lower = norm.toLowerCase();
 
-  // Check exact match or nested prefix against ALWAYS_EXCLUDED_DIRS
+  // Check exact match or nested prefix against ALWAYS_EXCLUDED_DIRS (hard-excluded engine/runtime/cache/assets)
   if (ALWAYS_EXCLUDED_DIRS.has(lower)) return true;
   for (const excluded of ALWAYS_EXCLUDED_DIRS) {
     if (lower.startsWith(`${excluded}/`)) return true;
   }
 
+  // Explicit Export Picker allowlist: ONLY include top-level entries the user checked.
+  const selectedSet = toSelectedTopLevelSet(options.selectedTopLevel);
+  if (selectedSet !== null) {
+    const topLevel = lower.split('/')[0];
+    if (!selectedSet.has(topLevel)) return true;
+    return false;
+  }
+
+  // Without explicit selectedTopLevel: exclude backup/mod-junk directories
+  if (isBackupOrJunkDir(lower)) {
+    return true;
+  }
+
   if (options.forPromote) {
-    // For official R2 promote: prune assets (UI media handled separately), saves, screenshots
+    // For official R2 promote: also prune saves & screenshots (assets already pruned above)
     if (
-      lower === 'assets' || lower.startsWith('assets/') ||
       lower === 'saves' || lower.startsWith('saves/') ||
       lower === 'screenshots' || lower.startsWith('screenshots/')
     ) {
       return true;
     }
     return false;
-  }
-
-  // Standard export / import filtering:
-  // Prune Minecraft asset subdirectories while keeping assets/ root for custom pack UI media
-  if (EXPORT_EXCLUDED_ASSET_SUBDIRS.has(lower)) return true;
-  for (const sub of EXPORT_EXCLUDED_ASSET_SUBDIRS) {
-    if (lower.startsWith(`${sub}/`)) return true;
   }
 
   // Official pack export excludes mods & config (synced from server)
@@ -156,9 +238,15 @@ function shouldExcludeFile(relPath, options = {}) {
   const norm = normalizeRelPath(relPath);
   if (!norm) return true;
   const lower = norm.toLowerCase();
+  const segments = lower.split('/');
+
+  // Explicit Export Picker allowlist: exclude any top-level entry not checked by user
+  const selectedSet = toSelectedTopLevelSet(options.selectedTopLevel);
+  if (selectedSet !== null) {
+    if (!selectedSet.has(segments[0])) return true;
+  }
 
   // Check parent directories for pruning
-  const segments = lower.split('/');
   for (let i = 1; i < segments.length; i++) {
     const parentPath = segments.slice(0, i).join('/');
     if (shouldPruneDir(parentPath, options)) {
@@ -173,16 +261,13 @@ function shouldExcludeFile(relPath, options = {}) {
     return true;
   }
 
-  // Ephemeral / log / temp file patterns
+  // Ephemeral / log / temp / crash / telemetry file patterns
   if (
     baseName.endsWith('.log') ||
     baseName.endsWith('.tmp') ||
-    /^hs_err_pid\d+\.log$/i.test(baseName)
+    /^hs_err_pid\d+\.log$/i.test(baseName) ||
+    /^win_event.*\.txt$/i.test(baseName)
   ) {
-    return true;
-  }
-
-  if (options.isOfficial && lower === 'pack_version.txt') {
     return true;
   }
 
@@ -372,10 +457,13 @@ function inferContentType(filePathOrKey) {
 module.exports = {
   ALWAYS_EXCLUDED_DIRS,
   ALWAYS_EXCLUDED_FILES,
+  DEFAULT_EXPORT_WHITELIST,
   OPTIONAL_CATEGORIES,
   STORE_ONLY_EXTENSIONS,
   PACK_MEDIA_PROPS,
   normalizeRelPath,
+  isDefaultExportEntry,
+  isBackupOrJunkDir,
   shouldPruneDir,
   shouldExcludeFile,
   isStoreOnlyFile,

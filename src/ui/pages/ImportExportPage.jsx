@@ -73,12 +73,9 @@ export default function ImportExportPage({
 
   // Export options & scan
   const [smartExport, setSmartExport] = useState(true);
-  const [includeSaves, setIncludeSaves] = useState(false);
-  const [includeScreenshots, setIncludeScreenshots] = useState(false);
-  const [includeResourcepacks, setIncludeResourcepacks] = useState(false);
-  const [includeShaderpacks, setIncludeShaderpacks] = useState(false);
   const [scanLoading, setScanLoading] = useState(false);
-  const [scanCategories, setScanCategories] = useState(null);
+  const [scanEntries, setScanEntries] = useState([]);
+  const [selectedEntries, setSelectedEntries] = useState(() => new Set());
 
   const isBusy = importStatus === 'processing' || exportStatus === 'exporting';
   const selectedPack = modpacks.find(p => p.id === exportPackId);
@@ -147,27 +144,34 @@ export default function ImportExportPage({
     };
   }, [fetchModpacks]);
 
-  // Scan selected pack sizes on Export tab
+  // Scan selected pack top-level entries on Export tab
   useEffect(() => {
     if (activeTab !== 'export' || !selectedPack || !window.electronAPI?.scanExportPack) {
-      setScanCategories(null);
+      setScanEntries([]);
+      setSelectedEntries(new Set());
       return;
     }
     let cancelled = false;
     setScanLoading(true);
-    setScanCategories(null);
+    setScanEntries([]);
+    setSelectedEntries(new Set());
 
     window.electronAPI.scanExportPack(selectedPack)
       .then((res) => {
         if (cancelled) return;
-        if (res && res.success && res.categories) {
-          setScanCategories(res.categories);
+        if (res && res.success && Array.isArray(res.entries)) {
+          setScanEntries(res.entries);
+          setSelectedEntries(new Set(res.entries.filter(e => e.defaultSelected).map(e => e.name)));
         } else {
-          setScanCategories(null);
+          setScanEntries([]);
+          setSelectedEntries(new Set());
         }
       })
       .catch(() => {
-        if (!cancelled) setScanCategories(null);
+        if (!cancelled) {
+          setScanEntries([]);
+          setSelectedEntries(new Set());
+        }
       })
       .finally(() => {
         if (!cancelled) setScanLoading(false);
@@ -248,11 +252,21 @@ export default function ImportExportPage({
       return;
     }
 
+    const selectedList = Array.from(selectedEntries);
+    if (selectedList.length === 0) {
+      return;
+    }
+
+    const hasModrinthCandidate = selectedList.some((name) => {
+      const lower = name.toLowerCase();
+      return lower === 'mods' || lower === 'resourcepacks' || lower === 'shaderpacks';
+    });
+
     setExportCanceling(false);
     setExportError('');
     setExportResultInfo(null);
     setExportProgressData({
-      stage: smartExport && selectedPack.isCustom !== false ? 'hashing' : 'archiving',
+      stage: smartExport && selectedPack.isCustom !== false && hasModrinthCandidate ? 'hashing' : 'archiving',
       text: lang === 'ru' ? 'Подготовка к экспорту...' : 'Preparing export...',
       percent: 0,
       currentFile: '',
@@ -263,10 +277,7 @@ export default function ImportExportPage({
 
     const exportOptions = {
       smartExport: Boolean(smartExport),
-      includeSaves: Boolean(includeSaves),
-      includeScreenshots: Boolean(includeScreenshots),
-      includeResourcepacks: Boolean(includeResourcepacks),
-      includeShaderpacks: Boolean(includeShaderpacks),
+      selectedEntries: selectedList,
     };
 
     try {
@@ -311,36 +322,39 @@ export default function ImportExportPage({
     p.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
   );
 
-  const optionalItems = [
-    {
-      key: 'saves',
-      checked: includeSaves,
-      onChange: setIncludeSaves,
-      label: lang === 'ru' ? 'Миры (saves)' : 'Worlds (saves)',
-      cat: scanCategories?.saves,
-    },
-    {
-      key: 'screenshots',
-      checked: includeScreenshots,
-      onChange: setIncludeScreenshots,
-      label: lang === 'ru' ? 'Скриншоты (screenshots)' : 'Screenshots',
-      cat: scanCategories?.screenshots,
-    },
-    {
-      key: 'resourcepacks',
-      checked: includeResourcepacks,
-      onChange: setIncludeResourcepacks,
-      label: lang === 'ru' ? 'Ресурспаки (resourcepacks)' : 'Resource Packs',
-      cat: scanCategories?.resourcepacks,
-    },
-    {
-      key: 'shaderpacks',
-      checked: includeShaderpacks,
-      onChange: setIncludeShaderpacks,
-      label: lang === 'ru' ? 'Шейдеры (shaderpacks)' : 'Shader Packs',
-      cat: scanCategories?.shaderpacks,
-    },
-  ];
+  const toggleExportEntry = (name) => {
+    setSelectedEntries((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) {
+        next.delete(name);
+      } else {
+        next.add(name);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectDefaultEntries = () => {
+    setSelectedEntries(new Set(scanEntries.filter(e => e.defaultSelected).map(e => e.name)));
+  };
+
+  const handleSelectAllEntries = () => {
+    setSelectedEntries(new Set(scanEntries.map(e => e.name)));
+  };
+
+  const handleDeselectAllEntries = () => {
+    setSelectedEntries(new Set());
+  };
+
+  let selectedFileCount = 0;
+  let selectedTotalBytes = 0;
+  for (const entry of scanEntries) {
+    if (selectedEntries.has(entry.name)) {
+      selectedFileCount += entry.count || 0;
+      selectedTotalBytes += entry.size || 0;
+    }
+  }
+  const canStartExport = Boolean(exportPackId && selectedPack && !scanLoading && selectedEntries.size > 0);
 
   const importPercent = Math.min(100, Math.max(0, Math.round(progressData.percent ?? progressData.progress ?? 0)));
   const exportPercent = Math.min(100, Math.max(0, Math.round(exportProgressData.percent ?? 0)));
@@ -524,14 +538,14 @@ export default function ImportExportPage({
               </div>
             </GlassPanel>
           ) : (
-            <GlassPanel variant="glass" padding="18px" style={{ height: '100%', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <GlassPanel variant="glass" padding="18px" style={{ height: '100%', display: 'flex', flexDirection: 'column', gap: '12px', minHeight: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
                 <DvSearchInput value={searchQuery} onChange={setSearchQuery} placeholder={lang === 'ru' ? 'Поиск сборки...' : 'Search pack...'} width="240px" />
                 <DvButton
                   variant="primary"
                   size="sm"
                   icon="fa-file-export"
-                  disabled={!exportPackId}
+                  disabled={!canStartExport}
                   onClick={handleStartExport}
                 >
                   {lang === 'ru' ? 'Экспортировать выбранную' : 'Export selected'}
@@ -570,119 +584,250 @@ export default function ImportExportPage({
                 </div>
               )}
 
-              {/* Export options when a pack is selected */}
-              {selectedPack && (
+              <div style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: 'minmax(210px, 260px) 1fr', gap: '14px' }}>
+                {/* Left column: Pack list */}
                 <div
                   style={{
-                    padding: '12px 14px',
-                    borderRadius: 'var(--dv-radius-md)',
-                    border: '1px solid var(--dl-border)',
-                    background: 'rgba(255, 255, 255, 0.025)',
+                    minHeight: 0,
+                    overflowY: 'auto',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: '10px',
+                    borderRadius: 'var(--dv-radius-md)',
+                    border: '1px solid var(--dl-border)',
+                    background: 'rgba(255, 255, 255, 0.015)',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, color: 'var(--dv-text-primary)' }}>
-                      <input
-                        type="checkbox"
-                        checked={smartExport}
-                        onChange={(e) => setSmartExport(e.target.checked)}
-                        style={{ accentColor: 'var(--dl-accent)', cursor: 'pointer' }}
-                      />
-                      <span>
-                        {lang === 'ru' ? 'Лёгкий экспорт (ссылки Modrinth)' : 'Smart Export (Modrinth links)'}
-                      </span>
-                    </label>
-                    <span className="dl-mono" style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)' }}>
-                      {scanLoading
-                        ? (lang === 'ru' ? 'Подсчёт размера...' : 'Scanning...')
-                        : scanCategories
-                          ? `${lang === 'ru' ? 'База' : 'Core'}: ${formatBytes(scanCategories.core?.size)} · ${lang === 'ru' ? 'Моды' : 'Mods'}: ${formatBytes(scanCategories.mods?.size)} (${scanCategories.mods?.count || 0})`
-                          : ''}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)', lineHeight: 1.4 }}>
-                    {smartExport
-                      ? (lang === 'ru'
-                        ? 'Моды с Modrinth сохраняются как ссылки, а локальные файлы и конфиги пакуются в архив. Кэши, логи и файлы движка исключаются автоматически.'
-                        : 'Modrinth mods are stored as links while local files and configs are bundled. Caches, logs, and engine files are excluded automatically.')
-                      : (lang === 'ru'
-                        ? 'Полный оффлайн-архив: все моды упаковываются напрямую в ZIP. Кэши, логи и файлы движка всё равно исключаются.'
-                        : 'Full offline archive: all mods are bundled directly into the ZIP. Caches, logs, and engine files are still excluded.')}
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '8px', paddingTop: '2px' }}>
-                    {optionalItems.map(item => (
-                      <label
-                        key={item.key}
+                  {filteredExportPacks.map(pack => {
+                    const selected = pack.id === exportPackId;
+                    return (
+                      <button
+                        key={pack.id}
+                        type="button"
+                        onClick={() => { setExportPackId(pack.id); setExportStatus('idle'); setExportResultInfo(null); }}
                         style={{
+                          width: '100%',
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'space-between',
-                          gap: '8px',
-                          padding: '6px 10px',
-                          borderRadius: 'var(--dv-radius-sm)',
-                          border: '1px solid var(--dl-border)',
-                          background: item.checked ? 'var(--dl-accent-soft)' : 'transparent',
-                          cursor: 'pointer',
-                          fontSize: '12px',
+                          padding: '10px 12px',
+                          border: 'none',
+                          borderBottom: '1px solid var(--dl-border)',
+                          background: selected ? 'var(--dl-accent-soft)' : 'transparent',
                           color: 'var(--dv-text-primary)',
+                          cursor: 'pointer',
+                          textAlign: 'left',
                         }}
                       >
-                        <span style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
-                          <input
-                            type="checkbox"
-                            checked={item.checked}
-                            onChange={(e) => item.onChange(e.target.checked)}
-                            style={{ accentColor: 'var(--dl-accent)', cursor: 'pointer' }}
-                          />
-                          <span>{item.label}</span>
-                        </span>
-                        {item.cat && (
-                          <span className="dl-mono" style={{ fontSize: '11px', color: 'var(--dv-text-muted)' }}>
-                            {formatBytes(item.cat.size)}
-                          </span>
-                        )}
-                      </label>
-                    ))}
-                  </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: '13px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pack.name}</div>
+                          <div className="dl-mono" style={{ fontSize: '11px', color: 'var(--dv-text-muted)', marginTop: '2px' }}>
+                            {pack.mcVersion} / {pack.loaderType}
+                          </div>
+                        </div>
+                        {selected && <i className="fa-solid fa-check" style={{ color: 'var(--dl-accent)', flexShrink: 0, marginLeft: '8px' }} />}
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
 
-              <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
-                {filteredExportPacks.map(pack => {
-                  const selected = pack.id === exportPackId;
-                  return (
-                    <button
-                      key={pack.id}
-                      type="button"
-                      onClick={() => { setExportPackId(pack.id); setExportStatus('idle'); setExportResultInfo(null); }}
+                {/* Right column: Export options & per-folder/file checklist */}
+                {selectedPack ? (
+                  <div
+                    style={{
+                      minHeight: 0,
+                      padding: '12px 14px',
+                      borderRadius: 'var(--dv-radius-md)',
+                      border: '1px solid var(--dl-border)',
+                      background: 'rgba(255, 255, 255, 0.025)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '10px',
+                    }}
+                  >
+                    {/* Smart Export toggle */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, color: 'var(--dv-text-primary)' }}>
+                        <input
+                          type="checkbox"
+                          checked={smartExport}
+                          onChange={(e) => setSmartExport(e.target.checked)}
+                          style={{ accentColor: 'var(--dl-accent)', cursor: 'pointer' }}
+                        />
+                        <span>
+                          {lang === 'ru' ? 'Лёгкий экспорт (ссылки Modrinth)' : 'Smart Export (Modrinth links)'}
+                        </span>
+                      </label>
+                      <div style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)', lineHeight: 1.35 }}>
+                        {smartExport
+                          ? (lang === 'ru'
+                            ? 'Моды с Modrinth будут заменены ссылками — итоговый архив получится намного меньше. Движок, кэши и логи исключаются автоматически.'
+                            : 'Modrinth mods will be replaced with download links, making the archive much smaller. Engine, caches, and logs are excluded automatically.')
+                          : (lang === 'ru'
+                            ? 'Полный оффлайн-архив: все выбранные файлы упаковываются напрямую в ZIP.'
+                            : 'Full offline archive: all selected files are bundled directly into the ZIP.')}
+                      </div>
+                    </div>
+
+                    {/* Checklist header + quick actions */}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', paddingTop: '2px', borderTop: '1px solid var(--dl-border)' }}>
+                      <span style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
+                        {lang === 'ru' ? 'Что экспортировать' : 'What to export'}
+                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <DvButton variant="ghost" size="sm" disabled={scanLoading || scanEntries.length === 0} onClick={handleSelectDefaultEntries}>
+                          {lang === 'ru' ? 'Стандартные' : 'Defaults'}
+                        </DvButton>
+                        <DvButton variant="ghost" size="sm" disabled={scanLoading || scanEntries.length === 0} onClick={handleSelectAllEntries}>
+                          {lang === 'ru' ? 'Выбрать все' : 'Select all'}
+                        </DvButton>
+                        <DvButton variant="ghost" size="sm" disabled={scanLoading || scanEntries.length === 0} onClick={handleDeselectAllEntries}>
+                          {lang === 'ru' ? 'Снять все' : 'Clear'}
+                        </DvButton>
+                      </div>
+                    </div>
+
+                    {/* Scrollable folder/file checklist */}
+                    <div
                       style={{
-                        width: '100%',
+                        flex: 1,
+                        minHeight: 0,
+                        overflowY: 'auto',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '4px',
+                        paddingRight: '4px',
+                      }}
+                    >
+                      {scanLoading ? (
+                        <div style={{ padding: '24px 0', textAlign: 'center', fontSize: '12.5px', color: 'var(--dv-text-muted)' }}>
+                          <i className="fa-solid fa-circle-notch fa-spin" style={{ marginRight: '8px', color: 'var(--dl-accent)' }} />
+                          {lang === 'ru' ? 'Сканирование файлов сборки...' : 'Scanning pack files...'}
+                        </div>
+                      ) : scanEntries.length === 0 ? (
+                        <div style={{ padding: '24px 0', textAlign: 'center', fontSize: '12.5px', color: 'var(--dv-text-muted)' }}>
+                          {lang === 'ru' ? 'Папка сборки пуста или не содержит экспортируемых файлов.' : 'Pack folder is empty or has no exportable files.'}
+                        </div>
+                      ) : (
+                        scanEntries.map((entry) => {
+                          const checked = selectedEntries.has(entry.name);
+                          return (
+                            <label
+                              key={entry.name}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '10px',
+                                padding: '6px 10px',
+                                borderRadius: 'var(--dv-radius-sm)',
+                                border: '1px solid var(--dl-border)',
+                                background: checked ? 'var(--dl-accent-soft)' : 'rgba(255, 255, 255, 0.015)',
+                                cursor: 'pointer',
+                                fontSize: '12.5px',
+                                color: 'var(--dv-text-primary)',
+                              }}
+                            >
+                              <span style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleExportEntry(entry.name)}
+                                  style={{ accentColor: 'var(--dl-accent)', cursor: 'pointer', flexShrink: 0 }}
+                                />
+                                <i
+                                  className={entry.isDir ? 'fa-solid fa-folder' : 'fa-regular fa-file'}
+                                  style={{
+                                    color: entry.isDir ? 'var(--dl-accent)' : 'var(--dv-text-muted)',
+                                    width: '14px',
+                                    textAlign: 'center',
+                                    flexShrink: 0,
+                                  }}
+                                />
+                                <span
+                                  className="dl-mono"
+                                  style={{
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                    fontWeight: checked ? 600 : 400,
+                                  }}
+                                >
+                                  {entry.name}
+                                </span>
+                              </span>
+                              <span
+                                className="dl-mono"
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '10px',
+                                  fontSize: '11.5px',
+                                  color: 'var(--dv-text-muted)',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {entry.isDir && (
+                                  <span>
+                                    {entry.count} {lang === 'ru' ? 'ф.' : 'f.'}
+                                  </span>
+                                )}
+                                <span style={{ minWidth: '64px', textAlign: 'right', color: checked ? 'var(--dv-text-primary)' : 'var(--dv-text-muted)' }}>
+                                  {formatBytes(entry.size)}
+                                </span>
+                              </span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* Live selected summary */}
+                    <div
+                      style={{
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
-                        padding: '10px 12px',
-                        borderRadius: 'var(--dv-radius-md)',
-                        border: 'none',
-                        borderBottom: '1px solid var(--dl-border)',
-                        background: selected ? 'var(--dl-accent-soft)' : 'transparent',
-                        color: 'var(--dv-text-primary)',
-                        cursor: 'pointer',
-                        textAlign: 'left',
+                        flexWrap: 'wrap',
+                        gap: '8px',
+                        paddingTop: '8px',
+                        borderTop: '1px solid var(--dl-border)',
+                        fontSize: '12px',
+                        color: 'var(--dv-text-secondary)',
                       }}
                     >
-                      <div>
-                        <div style={{ fontSize: '13.5px', fontWeight: 600 }}>{pack.name}</div>
-                        <div className="dl-mono" style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)', marginTop: '2px' }}>
-                          {pack.mcVersion} / {pack.loaderType}
-                        </div>
-                      </div>
-                      {selected && <i className="fa-solid fa-check" style={{ color: 'var(--dl-accent)' }} />}
-                    </button>
-                  );
-                })}
+                      <span className="dl-mono" style={{ fontWeight: 600, color: selectedEntries.size === 0 ? 'var(--dv-danger)' : 'var(--dv-text-primary)' }}>
+                        {lang === 'ru'
+                          ? `Итого выбрано: ${selectedFileCount} файлов / ${formatBytes(selectedTotalBytes)}`
+                          : `Selected total: ${selectedFileCount} files / ${formatBytes(selectedTotalBytes)}`}
+                      </span>
+                      {smartExport && selectedEntries.size > 0 && (
+                        <span style={{ fontSize: '11px', color: 'var(--dv-text-muted)' }}>
+                          {lang === 'ru'
+                            ? 'Моды Modrinth → ссылки (архив будет меньше)'
+                            : 'Modrinth mods → links (smaller archive)'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      borderRadius: 'var(--dv-radius-md)',
+                      border: '1px dashed var(--dl-border)',
+                      color: 'var(--dv-text-muted)',
+                      fontSize: '13px',
+                      padding: '24px',
+                      textAlign: 'center',
+                    }}
+                  >
+                    {lang === 'ru'
+                      ? 'Выберите сборку слева, чтобы настроить список файлов для экспорта.'
+                      : 'Select a modpack on the left to choose files to export.'}
+                  </div>
+                )}
               </div>
             </GlassPanel>
           )
