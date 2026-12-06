@@ -90,6 +90,16 @@ export function detectAlertType(title, message, explicitType) {
   const tLower = (title || '').toLowerCase();
   const mLower = (message || '').toLowerCase();
   if (
+    tLower.includes('ошибка') || tLower.includes('error') ||
+    tLower.includes('сбой') || tLower.includes('не удалось') ||
+    tLower.includes('fail')
+  ) {
+    return 'error';
+  }
+  if (tLower.includes('внимание') || tLower.includes('warning') || tLower.includes('предупреждение')) {
+    return 'warning';
+  }
+  if (
     tLower.includes('успешно') || tLower.includes('success') ||
     tLower.includes('создан') || tLower.includes('сохранено') ||
     tLower.includes('восстановлена') || tLower.includes('удален') ||
@@ -97,9 +107,6 @@ export function detectAlertType(title, message, explicitType) {
     mLower.includes('success')
   ) {
     return 'success';
-  }
-  if (tLower.includes('внимание') || tLower.includes('warning') || tLower.includes('предупреждение')) {
-    return 'warning';
   }
   if (tLower.includes('инфо') || tLower.includes('info')) {
     return 'info';

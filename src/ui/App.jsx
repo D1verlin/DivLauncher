@@ -685,7 +685,7 @@ export default function App() {
         setCurrentPage('builds');
         return true;
       } else {
-        showAlert(lang === 'ru' ? 'Ошибка сохранения' : 'Save Error', result.error || (lang === 'ru' ? 'Не удалось сохранить сборку.' : 'Failed to save the pack.'));
+        showAlert(lang === 'ru' ? 'Ошибка сохранения' : 'Save Error', result.error || (lang === 'ru' ? 'Не удалось сохранить сборку.' : 'Failed to save the pack.'), 'error');
         return false;
       }
     }
@@ -699,19 +699,44 @@ export default function App() {
         lang === 'ru' ? 'Все файлы и моды этой сборки будут безвозвратно удалены!' : 'All files and mods for this pack will be permanently deleted!'
       );
       if (confirmed) {
-        const result = await window.electronAPI.deleteCustomPack(id);
-        if (result.success) {
-          const remainingPacks = modpacks.filter(p => p.id !== id);
+        const prevModpacks = modpacks;
+        const prevCurrentPack = currentPack;
+        const prevLastPackId = localStorage.getItem('launcher_last_pack');
+        const remainingPacks = modpacks.filter(p => p.id !== id);
+
+        // Immediately unmount the pack's card & background media so Chromium releases local-file:// handles
+        setModpacks(remainingPacks);
+        if (currentPack?.id === id) {
           if (remainingPacks.length > 0) {
             const nextPack = remainingPacks[0];
             setCurrentPack(nextPack);
             localStorage.setItem('launcher_last_pack', nextPack.id);
           } else {
             setCurrentPack(null);
+            localStorage.removeItem('launcher_last_pack');
           }
+        }
+
+        // Wait briefly for Chromium media/image pipelines to release Windows file handles
+        await new Promise((resolve) => setTimeout(resolve, 350));
+
+        const result = await window.electronAPI.deleteCustomPack(id);
+        if (result?.success) {
           fetchModpacks();
         } else {
-          showAlert(lang === 'ru' ? 'Ошибка удаления' : 'Delete Error', result.error || (lang === 'ru' ? 'Не удалось удалить сборку.' : 'Failed to delete the pack.'));
+          // Restore UI state cleanly if deletion failed
+          setModpacks(prevModpacks);
+          setCurrentPack(prevCurrentPack);
+          if (prevLastPackId) {
+            localStorage.setItem('launcher_last_pack', prevLastPackId);
+          } else {
+            localStorage.removeItem('launcher_last_pack');
+          }
+          showAlert(
+            lang === 'ru' ? 'Ошибка удаления' : 'Delete Error',
+            result?.error || (lang === 'ru' ? 'Не удалось удалить сборку.' : 'Failed to delete the pack.'),
+            'error'
+          );
         }
       }
     }

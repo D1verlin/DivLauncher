@@ -42,6 +42,20 @@ function ContextMenuItem({ icon, label, onClick, danger = false }) {
 
 function ModpackCard({ pack, isActive, onSelect, onContextMenu, lang, t }) {
   const [hovered, setHovered] = useState(false);
+  const videoRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      const videoEl = videoRef.current;
+      if (videoEl) {
+        try {
+          videoEl.pause();
+          videoEl.removeAttribute('src');
+          videoEl.load();
+        } catch (_) {}
+      }
+    };
+  }, [pack.bgVideo]);
 
   return (
     <div
@@ -76,6 +90,7 @@ function ModpackCard({ pack, isActive, onSelect, onContextMenu, lang, t }) {
       {/* Фон карточки (видео или изображение) */}
       {pack.bgVideo ? (
         <video
+          ref={videoRef}
           autoPlay loop muted playsInline
           src={getSafeBgUrl(pack.bgVideo)}
           style={{

@@ -63,6 +63,7 @@ export default function BackgroundLayer({ pack, animatedBg = true, isStartScreen
   const [videoFailed, setVideoFailed] = useState(false);
 
   const imgRef = useRef(null);
+  const videoRef = useRef(null);
 
   useEffect(() => {
     setImageFailed(false);
@@ -80,6 +81,16 @@ export default function BackgroundLayer({ pack, animatedBg = true, isStartScreen
   useEffect(() => {
     setVideoFailed(false);
     setVideoReady(false);
+    return () => {
+      const videoEl = videoRef.current;
+      if (videoEl) {
+        try {
+          videoEl.pause();
+          videoEl.removeAttribute('src');
+          videoEl.load();
+        } catch (_) {}
+      }
+    };
   }, [videoUrl]);
 
   return (
@@ -132,6 +143,7 @@ export default function BackgroundLayer({ pack, animatedBg = true, isStartScreen
       {/* Official / active pack video (crossfades in once playable; falls back to image/default on error) */}
       {videoUrl && !videoFailed && (
         <video
+          ref={videoRef}
           key={videoUrl}
           src={videoUrl}
           poster={imageUrl && !imageFailed ? imageUrl : undefined}

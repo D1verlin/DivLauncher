@@ -4642,6 +4642,41 @@ module.exports = function(ipcMain) {
     }
   });
 
+  const RETRYABLE_RM_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY', 'EMFILE']);
+
+  async function removeDirRobust(targetPath, { maxAttempts = 12, delayMs = 250 } = {}) {
+    if (!targetPath || !fs.existsSync(targetPath)) return;
+
+    let lastErr = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        await fs.promises.rm(targetPath, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
+        return;
+      } catch (err) {
+        if (err && err.code === 'ENOENT') return;
+        lastErr = err;
+        if (!err || !RETRYABLE_RM_CODES.has(err.code)) {
+          throw err;
+        }
+        if (attempt < maxAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
+      }
+    }
+
+    // Fallback: attempt moving to OS Trash / Recycle Bin when Windows still reports lock/busy
+    if (lastErr && RETRYABLE_RM_CODES.has(lastErr.code)) {
+      try {
+        await shell.trashItem(targetPath);
+        if (!fs.existsSync(targetPath)) return;
+      } catch (trashErr) {
+        sysLog(`removeDirRobust: shell.trashItem fallback failed for ${targetPath}: ${trashErr.message}`);
+      }
+    }
+
+    throw lastErr;
+  }
+
   ipcMain.handle('delete-custom-pack', async (event, id) => {
     try {
       const file = getCustomPacksFile();
@@ -4649,14 +4684,21 @@ module.exports = function(ipcMain) {
         let packs = JSON.parse(fs.readFileSync(file, 'utf8'));
         const packToDelete = packs.find(p => p.id === id);
         if (packToDelete) {
+          if (isPackRunning(packToDelete)) {
+            return {
+              success: false,
+              error: 'Нельзя удалить сборку, пока она запущена. Закройте игру и попробуйте снова.'
+            };
+          }
+
           const clientPath = packToDelete.clientDir ? resolveClientPath(packToDelete.clientDir) : null;
           const serverPath = packToDelete.serverDir ? resolveServerPath(packToDelete.serverDir) : null;
-          
+
           if (clientPath && fs.existsSync(clientPath)) {
-            fs.rmSync(clientPath, { recursive: true, force: true });
+            await removeDirRobust(clientPath);
           }
           if (serverPath && fs.existsSync(serverPath)) {
-            fs.rmSync(serverPath, { recursive: true, force: true });
+            await removeDirRobust(serverPath);
           }
         }
         packs = packs.filter(p => p.id !== id);
@@ -4665,6 +4707,12 @@ module.exports = function(ipcMain) {
       return { success: true };
     } catch (err) {
       console.error('Error deleting custom pack:', err);
+      if (err && RETRYABLE_RM_CODES.has(err.code)) {
+        return {
+          success: false,
+          error: 'Не удалось удалить папку сборки: файлы заняты другой программой (возможно, запущена игра или открыт проводник). Закройте их и попробуйте снова.'
+        };
+      }
       return { success: false, error: err.message };
     }
   });
