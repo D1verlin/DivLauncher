@@ -20,6 +20,7 @@ axios.defaults.proxy = false;
 const AdmZip = require('adm-zip');
 
 const setupClient = require('./core/client');
+const { getActiveSessionContext } = setupClient;
 const setupServer = require('./core/server');
 const { isServerRunning, getServerLogBuffer } = setupServer;
 const { resolveClientPath } = require('./core/buildsConfig');
@@ -186,6 +187,7 @@ function resolveLocalFileRequestPath(requestUrl) {
 
 let mainWindow = null;
 let isInTrayMode = false;
+let isExplicitQuit = false;
 let tray = null;
 let trayContext = { activePackName: null, hasRunningServer: false };
 let trayDestroyTimer = null;
@@ -208,10 +210,39 @@ function sendToMainWindow(channel, ...args) {
 }
 
 function getTrayIcon() {
-  const icoPath = path.join(__dirname, '..', 'icon.ico');
-  const pngPath = path.join(__dirname, '..', 'icon.png');
-  const chosenPath = fs.existsSync(icoPath) ? icoPath : pngPath;
-  return nativeImage.createFromPath(chosenPath);
+  const candidates = [
+    path.join(__dirname, '..', 'icon.png'),
+    path.join(__dirname, '..', 'icon.ico'),
+    process.resourcesPath ? path.join(process.resourcesPath, 'icon.png') : null,
+    process.resourcesPath ? path.join(process.resourcesPath, 'icon.ico') : null
+  ].filter(Boolean);
+
+  for (const p of candidates) {
+    if (!fs.existsSync(p)) continue;
+
+    // Prefer createFromBuffer: works reliably both in dev and inside app.asar on Windows
+    try {
+      const buf = fs.readFileSync(p);
+      let img = nativeImage.createFromBuffer(buf);
+      if (img && !img.isEmpty()) {
+        const size = img.getSize();
+        if (size.width > 32 || size.height > 32) {
+          img = img.resize({ width: 32, height: 32, quality: 'best' });
+        }
+        return img;
+      }
+    } catch (_) {}
+
+    // Fallback to createFromPath (e.g. for .ico outside app.asar)
+    try {
+      const img = nativeImage.createFromPath(p);
+      if (img && !img.isEmpty()) {
+        return img;
+      }
+    } catch (_) {}
+  }
+
+  return nativeImage.createEmpty();
 }
 
 function buildTrayMenu(ctx) {
@@ -237,6 +268,7 @@ function buildTrayMenu(ctx) {
     {
       label: 'Выход',
       click: () => {
+        isExplicitQuit = true;
         isInTrayMode = false;
         destroyTray();
         app.quit();
@@ -330,6 +362,7 @@ function exitAppKeepingGame() {
     clearTimeout(trayDestroyTimer);
     trayDestroyTimer = null;
   }
+  isExplicitQuit = true;
   isInTrayMode = false;
   isCleanExit = true;
   destroyTray();
@@ -366,8 +399,21 @@ function setupAutoUpdater() {
   });
 
   ipcMain.on('restart-and-install', () => {
+    isExplicitQuit = true;
     autoUpdater.quitAndInstall(false, true);
   });
+}
+
+function getCloseTrayContext() {
+  const sessionCtx = typeof getActiveSessionContext === 'function'
+    ? getActiveSessionContext()
+    : { runningGame: false, activePackName: null, afterLaunchMode: null };
+  const hasRunningServer = typeof isServerRunning === 'function' ? Boolean(isServerRunning()) : false;
+  return {
+    shouldHideToTray: Boolean(sessionCtx.runningGame || hasRunningServer),
+    activePackName: sessionCtx.activePackName || null,
+    hasRunningServer
+  };
 }
 
 function createWindow() {
@@ -396,6 +442,19 @@ function createWindow() {
 
   mainWindow.on('unmaximize', () => {
     sendToMainWindow('window-maximized-changed', false);
+  });
+
+  mainWindow.on('close', (e) => {
+    if (isExplicitQuit) return;
+    if (isInTrayMode) {
+      e.preventDefault();
+      return;
+    }
+    const { shouldHideToTray, activePackName, hasRunningServer } = getCloseTrayContext();
+    if (shouldHideToTray) {
+      e.preventDefault();
+      enterTrayMode({ activePackName, hasRunningServer });
+    }
   });
 
   mainWindow.on('closed', () => {
@@ -629,6 +688,15 @@ ipcMain.on('window-maximize', () => {
 });
 
 ipcMain.on('window-close', () => {
+  if (!isExplicitQuit) {
+    if (isInTrayMode) return;
+    const { shouldHideToTray, activePackName, hasRunningServer } = getCloseTrayContext();
+    if (shouldHideToTray) {
+      enterTrayMode({ activePackName, hasRunningServer });
+      return;
+    }
+  }
+  isExplicitQuit = true;
   app.quit();
 });
 

@@ -567,6 +567,22 @@ function isPackRunning(pack) {
   return false;
 }
 
+function getActiveSessionContext() {
+  const runningGame = Boolean(
+    activeGameSession &&
+    activeGameSession.running &&
+    !activeGameSession.unrefed &&
+    gameProcess &&
+    !gameProcess.killed &&
+    gameProcess.exitCode == null
+  );
+  return {
+    runningGame,
+    activePackName: runningGame ? (activeGameSession.packName || null) : null,
+    afterLaunchMode: activeGameSession ? (activeGameSession.afterLaunchMode || 'tray') : null
+  };
+}
+
 function splitJvmArgs(rawArgs) {
   if (typeof rawArgs !== 'string' || !rawArgs.trim()) return [];
   const result = [];
@@ -1752,7 +1768,7 @@ async function ensureAuthlibInjector(event) {
   return injectorPath;
 }
 
-module.exports = function(ipcMain, {
+function setupClient(ipcMain, {
   releaseLocalFileHandles,
   sendToMainWindow,
   enterTrayMode,
@@ -7414,4 +7430,8 @@ module.exports = function(ipcMain, {
     }
   });
 
-};
+}
+
+setupClient.getActiveSessionContext = getActiveSessionContext;
+
+module.exports = setupClient;

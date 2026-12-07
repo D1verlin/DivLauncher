@@ -1,6 +1,6 @@
 {
   "name": "div-launcher",
-  "version": "1.4.7",
+  "version": "1.4.8",
   "description": "Custom Minecraft Launcher",
   "author": "Diverlin",
   "license": "Proprietary",
@@ -22,7 +22,9 @@
     "files": [
       "src/**/*",
       "dist-ui/**/*",
-      "package.json"
+      "package.json",
+      "icon.ico",
+      "icon.png"
     ],
     "publish": [
       {
