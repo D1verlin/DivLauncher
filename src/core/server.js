@@ -10,6 +10,29 @@ const axios = require('axios');
 axios.defaults.proxy = false;
 
 let serverProcess = null;
+const MAX_SERVER_LOG_LINES = 200;
+const serverLogBuffer = [];
+
+function appendServerLog(text) {
+  if (typeof text !== 'string' || !text.length) return;
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (i === lines.length - 1 && line === '') continue;
+    serverLogBuffer.push(line);
+    if (serverLogBuffer.length > MAX_SERVER_LOG_LINES) {
+      serverLogBuffer.shift();
+    }
+  }
+}
+
+function isServerRunning() {
+  return Boolean(serverProcess && !serverProcess.killed && serverProcess.exitCode === null);
+}
+
+function getServerLogBuffer() {
+  return [...serverLogBuffer];
+}
 
 const { resolveClientPath, resolveServerPath } = require('./buildsConfig');
 const { syncOfficialPack } = require('./packSync');
@@ -714,7 +737,26 @@ function syncLocalModsHelper(pack) {
   }
 }
 
-module.exports = function(ipcMain, mainWindow) {
+function setupServer(ipcMain, options = {}) {
+  const sendToMainWindow = options && typeof options.sendToMainWindow === 'function'
+    ? options.sendToMainWindow
+    : null;
+
+  const sendServerEvent = (event, channel, ...args) => {
+    if (channel === 'server-log' && typeof args[0] === 'string') {
+      appendServerLog(args[0]);
+    }
+    if (sendToMainWindow) {
+      sendToMainWindow(channel, ...args);
+      return;
+    }
+    try {
+      if (event && event.sender && !event.sender.isDestroyed()) {
+        event.reply(channel, ...args);
+      }
+    } catch (_) {}
+  };
+
   app.on('before-quit', () => { if (serverProcess) serverProcess.kill(); });
 
   // Чтение свойств сервера для UI
@@ -1181,11 +1223,12 @@ storage-method: h2
   }
 
   async function startServer(event, pack) {
-    if (serverProcess) { event.reply('server-log', 'Сервер уже запущен!\n'); return; }
+    const safeEvent = { reply: (channel, ...args) => sendServerEvent(event, channel, ...args) };
+    if (serverProcess) { safeEvent.reply('server-log', 'Сервер уже запущен!\n'); return; }
     try {
       const serverRoot = resolveServerPath(pack.serverDir);
       if (!fs.existsSync(serverRoot)) fs.mkdirSync(serverRoot, { recursive: true });
-      event.reply('server-status', 'starting');
+      safeEvent.reply('server-status', 'starting');
 
       // 1. EARLY JAVA VERSION RESOLUTION FOR SERVER INSTALLATION & RUN
       const javaVersion = getRequiredJavaVersion(pack.mcVersion);
@@ -1203,20 +1246,20 @@ storage-method: h2
       }
 
       if (!activeJavaPath) {
-        activeJavaPath = await ensureJava(event, javaVersion, 'java.exe');
+        activeJavaPath = await ensureJava(safeEvent, javaVersion, 'java.exe');
       }
       
-      const installerPath = await ensureLoader(event, pack);
+      const installerPath = await ensureLoader(safeEvent, pack);
       if (pack.isCustom) {
-        event.reply('server-log', 'Обнаружена пользовательская сборка. Автоматическое подтягивание модов...\n');
+        safeEvent.reply('server-log', 'Обнаружена пользовательская сборка. Автоматическое подтягивание модов...\n');
         const syncResult = syncLocalModsHelper(pack);
         if (syncResult.success) {
-          event.reply('server-log', `Подтянуто модов с клиента: ${syncResult.copiedCount} (клиентских пропущено: ${syncResult.skippedCount})\n`);
+          safeEvent.reply('server-log', `Подтянуто модов с клиента: ${syncResult.copiedCount} (клиентских пропущено: ${syncResult.skippedCount})\n`);
         } else {
-          event.reply('server-log', `[Предупреждение] Не удалось подтянуть моды: ${syncResult.error}\n`);
+          safeEvent.reply('server-log', `[Предупреждение] Не удалось подтянуть моды: ${syncResult.error}\n`);
         }
       } else {
-        await syncServerModpack(event, serverRoot, pack);
+        await syncServerModpack(safeEvent, serverRoot, pack);
       }
       
       const runBatPath = path.join(serverRoot, 'run.bat');
@@ -1256,18 +1299,18 @@ storage-method: h2
       if (fs.existsSync(injectorSrc)) {
         fs.copyFileSync(injectorSrc, injectorDest);
       } else {
-        event.reply('server-log', 'Скачивание authlib-injector для сервера...\n');
+        safeEvent.reply('server-log', 'Скачивание authlib-injector для сервера...\n');
         const injectorUrl = 'https://github.com/yushijinhun/authlib-injector/releases/download/v1.2.5/authlib-injector-1.2.5.jar';
         try {
           await downloadFile(injectorUrl, injectorDest);
         } catch (e) {
-          event.reply('server-log', `[ОШИБКА] Не удалось скачать с GitHub: ${e.message}. Пробуем зеркало...\n`);
+          safeEvent.reply('server-log', `[ОШИБКА] Не удалось скачать с GitHub: ${e.message}. Пробуем зеркало...\n`);
           try {
             const mirrorUrl = 'https://mirror.ghproxy.com/https://github.com/yushijinhun/authlib-injector/releases/download/v1.2.5/authlib-injector-1.2.5.jar';
             await downloadFile(mirrorUrl, injectorDest);
-            event.reply('server-log', 'authlib-injector успешно скачан с зеркала!\n');
+            safeEvent.reply('server-log', 'authlib-injector успешно скачан с зеркала!\n');
           } catch (mirrorErr) {
-            event.reply('server-log', `[ОШИБКА] Не удалось скачать authlib-injector: ${mirrorErr.message}\n`);
+            safeEvent.reply('server-log', `[ОШИБКА] Не удалось скачать authlib-injector: ${mirrorErr.message}\n`);
           }
         }
       }
@@ -1277,7 +1320,7 @@ storage-method: h2
         const jarName = isFabric ? 'fabric-server-launch.jar' : 'quilt-server-launch.jar';
         const serverJarPath = path.join(serverRoot, jarName);
         if (!fs.existsSync(serverJarPath)) {
-          event.reply('server-log', `Установка ядра ${isFabric ? 'Fabric' : 'Quilt'} (скачивание сервера)...\n`);
+          safeEvent.reply('server-log', `Установка ядра ${isFabric ? 'Fabric' : 'Quilt'} (скачивание сервера)...\n`);
           execSync(`"${activeJavaPath}" -jar "${installerPath}" server -dir "${serverRoot}" -mcversion ${pack.mcVersion} -loader ${pack.loaderVersion} -downloadMinecraft`, { stdio: 'ignore' });
         }
         fs.writeFileSync(runBatPath, `java -Xmx4G -Dfile.encoding=UTF-8 -Dhttp.agent=Mozilla/5.0 -javaagent:authlib-injector.jar=${authServerUrl}/api/yggdrasil -jar ${jarName} nogui\npause`);
@@ -1291,7 +1334,7 @@ storage-method: h2
       } else if (sLoaderType === 'forge' || sLoaderType === 'neoforge') {
         const isForge = sLoaderType === 'forge';
         if (!fs.existsSync(runBatPath)) {
-          event.reply('server-log', `Установка библиотек ядра ${isForge ? 'Forge' : 'NeoForge'}...\n`);
+          safeEvent.reply('server-log', `Установка библиотек ядра ${isForge ? 'Forge' : 'NeoForge'}...\n`);
           execSync(`"${activeJavaPath}" -jar "${installerPath}" --installServer "${serverRoot}"`, { stdio: 'ignore' });
         }
         if (!fs.existsSync(runBatPath)) {
@@ -1338,14 +1381,14 @@ storage-method: h2
       }
 
       // Автоматическое внедрение глобальных плагинов и модов
-      await ensureServerAssets(event, serverRoot, sLoaderType, pack);
+      await ensureServerAssets(safeEvent, serverRoot, sLoaderType, pack);
 
       // Внедрение пути к Java (либо из настроек, либо автоскачанная)
       let batContent = fs.readFileSync(runBatPath, 'utf8');
       batContent = batContent.replace(/^java /gm, `"${activeJavaPath}" `);
       fs.writeFileSync(runBatPath, batContent);
 
-      event.reply('server-log', 'Запуск сервера...\n');
+      safeEvent.reply('server-log', 'Запуск сервера...\n');
       serverProcess = spawn('cmd.exe', ['/c', 'chcp 65001 >nul && run.bat'], { cwd: serverRoot });
       
       let onlinePlayers = new Set();
@@ -1353,7 +1396,7 @@ storage-method: h2
 
       serverProcess.stdout.on('data', (data) => {
         const text = data.toString('utf8');
-        event.reply('server-log', text);
+        safeEvent.reply('server-log', text);
         const lowerText = text.toLowerCase();
         if (lowerText.includes('press any key') || lowerText.includes('любую клавишу')) {
           if (serverProcess && serverProcess.stdin) serverProcess.stdin.write('\n');
@@ -1361,38 +1404,38 @@ storage-method: h2
         if (text.includes('You need to agree to the EULA')) needsEula = true;
         const joinMatch = text.match(/]: ([a-zA-Z0-9_]{3,16}) joined the game/);
         const leaveMatch = text.match(/]: ([a-zA-Z0-9_]{3,16}) left the game/);
-        if (joinMatch) { onlinePlayers.add(joinMatch[1]); event.reply('server-players', Array.from(onlinePlayers)); }
-        if (leaveMatch) { onlinePlayers.delete(leaveMatch[1]); event.reply('server-players', Array.from(onlinePlayers)); }
+        if (joinMatch) { onlinePlayers.add(joinMatch[1]); safeEvent.reply('server-players', Array.from(onlinePlayers)); }
+        if (leaveMatch) { onlinePlayers.delete(leaveMatch[1]); safeEvent.reply('server-players', Array.from(onlinePlayers)); }
       });
 
       serverProcess.stderr.on('data', (data) => {
         const text = data.toString('utf8');
         if (text.includes('[INFO]') || text.includes('[WARN]')) {
-          event.reply('server-log', text);
+          safeEvent.reply('server-log', text);
         } else {
-          event.reply('server-log', '[ОШИБКА] ' + text);
+          safeEvent.reply('server-log', '[ОШИБКА] ' + text);
         }
       });
 
       serverProcess.on('close', async (code) => {
-        event.reply('server-status', 'stopped');
+        safeEvent.reply('server-status', 'stopped');
         serverProcess = null;
         onlinePlayers.clear();
-        event.reply('server-players', []);
+        safeEvent.reply('server-players', []);
         if (needsEula) {
-          event.reply('server-log', '\n[ВНИМАНИЕ] Открываю файл EULA...\n');
+          safeEvent.reply('server-log', '\n[ВНИМАНИЕ] Открываю файл EULA...\n');
           const notepad = spawn('notepad.exe', [path.join(serverRoot, 'eula.txt')]);
           notepad.on('close', () => {
-            event.reply('server-log', 'Перезапуск сервера...\n\n');
+            safeEvent.reply('server-log', 'Перезапуск сервера...\n\n');
             startServer(event, pack); 
           });
         } else {
-            event.reply('server-log', `\nСервер остановлен.\n`);
+            safeEvent.reply('server-log', `\nСервер остановлен.\n`);
         }
       });
     } catch (error) {
-      event.reply('server-log', 'Ошибка: ' + error.message + '\n');
-      event.reply('server-status', 'stopped');
+      safeEvent.reply('server-log', 'Ошибка: ' + error.message + '\n');
+      safeEvent.reply('server-status', 'stopped');
       serverProcess = null;
     }
   }
@@ -1401,7 +1444,7 @@ storage-method: h2
   ipcMain.on('send-server-command', (event, cmd) => {
     if (serverProcess && serverProcess.stdin) {
       serverProcess.stdin.write(cmd + '\n');
-      event.reply('server-log', `> ${cmd}\n`);
+      sendServerEvent(event, 'server-log', `> ${cmd}\n`);
     }
   });
 
@@ -1443,4 +1486,9 @@ storage-method: h2
     return null;
   };
 
-};
+}
+
+setupServer.isServerRunning = isServerRunning;
+setupServer.getServerLogBuffer = getServerLogBuffer;
+
+module.exports = setupServer;

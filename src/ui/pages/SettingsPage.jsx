@@ -68,6 +68,7 @@ export default function SettingsPage({ currentPack, showConfirm, showAlert }) {
   const [packTitleEffect, setPackTitleEffect] = useState(() => getSavedPackTitleEffect());
   const [menuConfig, setMenuConfig] = useState(getInitialMenuConfig);
   const [animatedBg, setAnimatedBg] = useState(localStorage.getItem('launcher_animated_bg') !== 'false');
+  const [showPackPlayers, setShowPackPlayers] = useState(localStorage.getItem('launcher_show_pack_players') !== 'false');
 
   // Game Settings
   const [ram, setRam] = useState(localStorage.getItem('launcher_ram') || '4');
@@ -77,6 +78,10 @@ export default function SettingsPage({ currentPack, showConfirm, showAlert }) {
   const [winWidth, setWinWidth] = useState(localStorage.getItem('launcher_win_width') || '1280');
   const [winHeight, setWinHeight] = useState(localStorage.getItem('launcher_win_height') || '720');
   const [fullscreen, setFullscreen] = useState(localStorage.getItem('launcher_fullscreen') === 'true');
+  const [afterLaunchMode, setAfterLaunchMode] = useState(() => {
+    const saved = localStorage.getItem('launcher_after_launch');
+    return ['tray', 'close', 'keep'].includes(saved) ? saved : 'tray';
+  });
 
   // Java Settings
   const [clientJava, setClientJava] = useState(localStorage.getItem('launcher_client_java') || '');
@@ -121,18 +126,20 @@ export default function SettingsPage({ currentPack, showConfirm, showAlert }) {
     localStorage.setItem('launcher_win_width', winWidth);
     localStorage.setItem('launcher_win_height', winHeight);
     localStorage.setItem('launcher_fullscreen', String(fullscreen));
+    localStorage.setItem('launcher_after_launch', afterLaunchMode);
     localStorage.setItem('launcher_client_java', clientJava);
     localStorage.setItem('launcher_server_java', serverJava);
     localStorage.setItem('launcher_mode', mode);
     localStorage.setItem('launcher_server_ip', ip);
     window.dispatchEvent(new Event('settings-changed'));
-  }, [ram, winWidth, winHeight, fullscreen, clientJava, serverJava, mode, ip]);
+  }, [ram, winWidth, winHeight, fullscreen, afterLaunchMode, clientJava, serverJava, mode, ip]);
 
   const handleSaveExplicit = () => {
     localStorage.setItem('launcher_ram', ram);
     localStorage.setItem('launcher_win_width', winWidth);
     localStorage.setItem('launcher_win_height', winHeight);
     localStorage.setItem('launcher_fullscreen', String(fullscreen));
+    localStorage.setItem('launcher_after_launch', afterLaunchMode);
     localStorage.setItem('launcher_client_java', clientJava);
     localStorage.setItem('launcher_server_java', serverJava);
     localStorage.setItem('launcher_mode', mode);
@@ -142,6 +149,7 @@ export default function SettingsPage({ currentPack, showConfirm, showAlert }) {
     applyBgDim(bgDim);
     applyPackTitleEffect(packTitleEffect);
     localStorage.setItem('launcher_animated_bg', String(animatedBg));
+    localStorage.setItem('launcher_show_pack_players', String(showPackPlayers));
     window.dispatchEvent(new Event('settings-changed'));
 
     setIsSaved(true);
@@ -291,7 +299,7 @@ export default function SettingsPage({ currentPack, showConfirm, showAlert }) {
   };
 
   const handleExport = () => {
-    const data = { ram, winWidth, winHeight, fullscreen, clientJava, serverJava, mode, ip, menuConfig, accentPreset, bgDim, packTitleEffect, animatedBg };
+    const data = { ram, winWidth, winHeight, fullscreen, afterLaunchMode, clientJava, serverJava, mode, ip, menuConfig, accentPreset, bgDim, packTitleEffect, animatedBg, showPackPlayers };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -312,6 +320,7 @@ export default function SettingsPage({ currentPack, showConfirm, showAlert }) {
         if (d.winWidth) setWinWidth(d.winWidth);
         if (d.winHeight) setWinHeight(d.winHeight);
         if (d.fullscreen !== undefined) setFullscreen(d.fullscreen);
+        if (['tray', 'close', 'keep'].includes(d.afterLaunchMode)) setAfterLaunchMode(d.afterLaunchMode);
         if (d.clientJava !== undefined) setClientJava(d.clientJava);
         if (d.serverJava !== undefined) setServerJava(d.serverJava);
         if (d.mode) setMode(d.mode);
@@ -322,6 +331,10 @@ export default function SettingsPage({ currentPack, showConfirm, showAlert }) {
         if (d.animatedBg !== undefined) {
           setAnimatedBg(d.animatedBg);
           localStorage.setItem('launcher_animated_bg', String(d.animatedBg));
+        }
+        if (d.showPackPlayers !== undefined) {
+          setShowPackPlayers(d.showPackPlayers);
+          localStorage.setItem('launcher_show_pack_players', String(d.showPackPlayers));
         }
         if (d.menuConfig) {
           setMenuConfig(d.menuConfig);
@@ -465,6 +478,24 @@ export default function SettingsPage({ currentPack, showConfirm, showAlert }) {
                   />
                 }
               />
+
+              <Divider spacing={8} />
+
+              <SettingRow
+                title={lang === 'ru' ? 'Показывать, кто играет в сборку' : 'Show who is playing this pack'}
+                desc={lang === 'ru' ? 'Отображать на странице сборки панель игроков, которые сейчас в игре' : 'Display a panel of players currently playing this modpack'}
+                control={
+                  <DvToggle
+                    checked={showPackPlayers}
+                    label={lang === 'ru' ? 'Показывать, кто играет в сборку' : 'Show who is playing this pack'}
+                    onChange={(val) => {
+                      setShowPackPlayers(val);
+                      localStorage.setItem('launcher_show_pack_players', String(val));
+                      window.dispatchEvent(new Event('settings-changed'));
+                    }}
+                  />
+                }
+              />
             </>
           )}
 
@@ -532,6 +563,112 @@ export default function SettingsPage({ currentPack, showConfirm, showAlert }) {
                   </div>
                 </div>
               )}
+
+              <Divider spacing={18} />
+
+              <div style={sectionTitleStyle}>
+                {lang === 'ru' ? 'Поведение после запуска игры' : 'Behavior after game launch'}
+              </div>
+              <div style={sectionDescStyle}>
+                {lang === 'ru'
+                  ? 'Выберите, что делать с окном лаунчера после старта Minecraft для экономии оперативной памяти'
+                  : 'Choose what happens to the launcher window after Minecraft starts to save RAM'}
+              </div>
+
+              <div
+                role="radiogroup"
+                aria-label={lang === 'ru' ? 'Поведение после запуска игры' : 'Behavior after game launch'}
+                style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}
+              >
+                {[
+                  {
+                    id: 'tray',
+                    icon: 'fa-window-minimize',
+                    title: lang === 'ru' ? 'Выгружать в трей (рекомендуется)' : 'Unload to tray (recommended)',
+                    desc: lang === 'ru'
+                      ? 'Уничтожает окно интерфейса (−85–90% ОЗУ), сохраняет время в игре, Discord RPC, статус «В игре» и авто-возврат после выхода.'
+                      : 'Destroys the UI window (−85–90% RAM), preserves playtime tracking, Discord RPC, In-Game status, and auto-reopens on exit.',
+                  },
+                  {
+                    id: 'close',
+                    icon: 'fa-power-off',
+                    title: lang === 'ru' ? 'Полностью закрывать лаунчер' : 'Close launcher completely',
+                    desc: lang === 'ru'
+                      ? '0 МБ ОЗУ во время игры. Время в игре, Discord RPC и авто-возврат не работают (при запущенном локальном сервере лаунчер автоматически уйдёт в трей).'
+                      : '0 MB RAM while playing. Playtime tracking, Discord RPC, and auto-reopen do not work (automatically falls back to tray if a local server is running).',
+                  },
+                  {
+                    id: 'keep',
+                    icon: 'fa-window-maximize',
+                    title: lang === 'ru' ? 'Оставлять открытым' : 'Keep open',
+                    desc: lang === 'ru'
+                      ? 'Окно лаунчера остаётся открытым во время игры.'
+                      : 'The launcher window stays open while playing.',
+                  },
+                ].map((opt) => {
+                  const active = afterLaunchMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => setAfterLaunchMode(opt.id)}
+                      className="dl-glass-subtle"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: '12px',
+                        padding: '12px 14px',
+                        borderRadius: 'var(--dv-radius-md)',
+                        border: active ? '1px solid var(--dl-accent)' : '1px solid var(--dl-border)',
+                        background: active ? 'var(--dl-accent-soft)' : undefined,
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        width: '100%',
+                        transition: 'border-color var(--dv-duration-fast) var(--dv-ease), background-color var(--dv-duration-fast) var(--dv-ease)',
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: '16px',
+                          height: '16px',
+                          borderRadius: '50%',
+                          border: active ? '2px solid var(--dl-accent)' : '2px solid var(--dv-text-muted)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                          marginTop: '2px',
+                        }}
+                      >
+                        {active && (
+                          <span
+                            style={{
+                              width: '8px',
+                              height: '8px',
+                              borderRadius: '50%',
+                              background: 'var(--dl-accent)',
+                            }}
+                          />
+                        )}
+                      </span>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13.5px', fontWeight: 600, color: 'var(--dv-text-primary)' }}>
+                          <i
+                            className={`fa-solid ${opt.icon}`}
+                            style={{ fontSize: '12px', color: active ? 'var(--dl-accent)' : 'var(--dv-text-muted)', width: '14px', textAlign: 'center' }}
+                          />
+                          <span>{opt.title}</span>
+                        </div>
+                        <div style={{ fontSize: '12px', color: 'var(--dv-text-secondary)', marginTop: '4px', lineHeight: 1.45 }}>
+                          {opt.desc}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </>
           )}
 

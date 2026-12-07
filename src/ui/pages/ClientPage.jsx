@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from '../utils/i18n';
 import { GlassPanel, DvButton, DvIconButton, DvTooltip, Divider, PackTitleText, getSavedPackTitleEffect } from '../components/dv';
+import MinecraftHead3D from '../components/MinecraftHead3D';
 import { getEffectivePackSettings } from '../utils/packSettings';
 import { getSafeBgUrl } from '../utils/pathUtils';
 
@@ -12,6 +13,63 @@ const formatPlaytime = (ms, t) => {
   const m = totalMins % 60;
   return `${h}${t('client_playtime_hours')}${m}${t('client_playtime_minutes')}`;
 };
+
+function ServerSignalIcon({ isOnline, tps }) {
+  let activeBars = 0;
+  let activeColor = 'var(--dv-success)';
+
+  if (isOnline) {
+    if (tps === null || tps >= 18) {
+      activeBars = 5;
+      activeColor = 'var(--dv-success)';
+    } else if (tps >= 16) {
+      activeBars = 4;
+      activeColor = 'var(--dv-warning)';
+    } else if (tps >= 14) {
+      activeBars = 3;
+      activeColor = 'var(--dv-warning)';
+    } else if (tps >= 10) {
+      activeBars = 2;
+      activeColor = 'var(--dv-danger)';
+    } else {
+      activeBars = 1;
+      activeColor = 'var(--dv-danger)';
+    }
+  }
+
+  const heights = [4, 6, 8, 10, 12];
+  return (
+    <svg
+      width="18"
+      height="14"
+      viewBox="0 0 18 14"
+      fill="none"
+      aria-hidden="true"
+      style={{ display: 'block', flexShrink: 0 }}
+    >
+      {heights.map((h, idx) => {
+        const isLit = idx < activeBars;
+        return (
+          <rect
+            key={idx}
+            x={idx * 3.8}
+            y={13 - h}
+            width="2.6"
+            height={h}
+            rx="0.7"
+            fill={isLit ? activeColor : 'rgba(255, 255, 255, 0.16)'}
+          />
+        );
+      })}
+      {!isOnline && (
+        <g stroke="var(--dv-danger)" strokeWidth="1.7" strokeLinecap="round">
+          <line x1="10.5" y1="2" x2="16.5" y2="8" />
+          <line x1="16.5" y1="2" x2="10.5" y2="8" />
+        </g>
+      )}
+    </svg>
+  );
+}
 
 export default function ClientPage({
   openSettings,
@@ -35,6 +93,7 @@ export default function ClientPage({
   setClientStatus,
   launchError,
   onClearLaunchError,
+  onOpenUserProfile,
 }) {
   const { lang, t } = useTranslation();
   const isRu = lang === 'ru';
@@ -47,17 +106,116 @@ export default function ClientPage({
   const [stepperPercent, setStepperPercent] = useState(0);
   const [stepperDetail, setStepperDetail] = useState('');
   const [logoFailed, setLogoFailed] = useState(false);
+  const [packIconFailed, setPackIconFailed] = useState(false);
+
+  const [serverStatus, setServerStatus] = useState(null);
+  const [serverStatusRefreshing, setServerStatusRefreshing] = useState(false);
+  const [ipCopied, setIpCopied] = useState(false);
+  const copyTimerRef = useRef(null);
+  const statusReqIdRef = useRef(0);
+
+  const [showPackPlayers, setShowPackPlayers] = useState(() => localStorage.getItem('launcher_show_pack_players') !== 'false');
+  const [packPlayers, setPackPlayers] = useState([]);
+  const packPlayersReqIdRef = useRef(0);
+
+  const fetchPackPlayers = useCallback(async (packName) => {
+    if (!packName || typeof window.electronAPI?.getPackPlayers !== 'function') return;
+    const reqId = ++packPlayersReqIdRef.current;
+    try {
+      const data = await window.electronAPI.getPackPlayers(packName);
+      if (packPlayersReqIdRef.current !== reqId) return;
+      setPackPlayers(Array.isArray(data?.players) ? data.players : []);
+    } catch {
+      if (packPlayersReqIdRef.current !== reqId) return;
+      setPackPlayers([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    packPlayersReqIdRef.current += 1;
+    setPackPlayers([]);
+
+    if (!showPackPlayers || !currentPack?.name || typeof window.electronAPI?.getPackPlayers !== 'function') {
+      return undefined;
+    }
+
+    fetchPackPlayers(currentPack.name);
+    const intervalId = setInterval(() => {
+      fetchPackPlayers(currentPack.name);
+    }, 25000);
+
+    return () => {
+      packPlayersReqIdRef.current += 1;
+      clearInterval(intervalId);
+    };
+  }, [showPackPlayers, currentPack?.name, fetchPackPlayers]);
+
+  const fetchServerStatus = useCallback(async (packId, isManual = false) => {
+    if (!packId || typeof window.electronAPI?.getPackServerStatus !== 'function') return;
+    const reqId = ++statusReqIdRef.current;
+    if (isManual) setServerStatusRefreshing(true);
+    try {
+      const data = await window.electronAPI.getPackServerStatus(packId);
+      if (statusReqIdRef.current !== reqId) return;
+      setServerStatus(data && data.configured ? data : null);
+    } catch {
+      if (statusReqIdRef.current !== reqId) return;
+      setServerStatus(null);
+    } finally {
+      if (isManual && statusReqIdRef.current === reqId) {
+        setServerStatusRefreshing(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    statusReqIdRef.current += 1;
+    setServerStatus(null);
+    setServerStatusRefreshing(false);
+    setIpCopied(false);
+
+    if (!currentPack?.id || currentPack?.isCustom || typeof window.electronAPI?.getPackServerStatus !== 'function') {
+      return undefined;
+    }
+
+    fetchServerStatus(currentPack.id, false);
+    const intervalId = setInterval(() => {
+      fetchServerStatus(currentPack.id, false);
+    }, 15000);
+
+    return () => {
+      statusReqIdRef.current += 1;
+      clearInterval(intervalId);
+    };
+  }, [currentPack?.id, currentPack?.isCustom, fetchServerStatus]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyServerIp = () => {
+    const addr = serverStatus?.publicAddress;
+    if (!addr) return;
+    navigator.clipboard?.writeText(addr).catch(() => {});
+    setIpCopied(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setIpCopied(false), 1500);
+  };
 
   useEffect(() => {
     setLogoFailed(false);
+    setPackIconFailed(false);
     setEffectiveSettings(getEffectivePackSettings(currentPack?.id));
-  }, [currentPack?.id, currentPack?.logo]);
+  }, [currentPack?.id, currentPack?.logo, currentPack?.icon]);
 
   useEffect(() => {
     const syncLocal = () => {
       setActiveUsername(localStorage.getItem('launcher_username') || '');
       setEffectiveSettings(getEffectivePackSettings(currentPack?.id));
       setPackTitleEffect(getSavedPackTitleEffect());
+      setShowPackPlayers(localStorage.getItem('launcher_show_pack_players') !== 'false');
     };
     window.addEventListener('storage', syncLocal);
     window.addEventListener('settings-changed', syncLocal);
@@ -552,57 +710,340 @@ export default function ClientPage({
                 </>
               )}
             </GlassPanel>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          ) : (() => {
+            const hasServerWidget = !!serverStatus?.configured;
+            const isCompactRightCol = hasServerWidget || showPackPlayers;
+            const headSize = hasServerWidget && showPackPlayers ? 28 : 32;
+
+            return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: isCompactRightCol ? '8px' : '10px' }}>
+              {hasServerWidget && (() => {
+                const isOnline = !!serverStatus.online;
+                const tpsVal = typeof serverStatus.tps === 'number' && !Number.isNaN(serverStatus.tps) ? serverStatus.tps : null;
+                const msptVal = typeof serverStatus.mspt === 'number' && !Number.isNaN(serverStatus.mspt) ? serverStatus.mspt : null;
+                const tpsColor = !isOnline || tpsVal === null
+                  ? 'var(--dv-text-muted)'
+                  : tpsVal >= 18
+                  ? 'var(--dv-success)'
+                  : tpsVal >= 14
+                  ? 'var(--dv-warning)'
+                  : 'var(--dv-danger)';
+                const playersList = Array.isArray(serverStatus.players) ? serverStatus.players : [];
+                const playersOnline = typeof serverStatus.playersOnline === 'number' ? serverStatus.playersOnline : playersList.length;
+                const maxPlayers = typeof serverStatus.maxPlayers === 'number' ? serverStatus.maxPlayers : 0;
+                const hasImageIcon =
+                  currentPack.icon &&
+                  typeof currentPack.icon === 'string' &&
+                  !currentPack.icon.startsWith('fa-') &&
+                  !packIconFailed;
+
+                return (
+                  <>
+                    {/* Карточка 1: Сервер в стиле списка серверов Minecraft */}
+                    <GlassPanel
+                      variant="glass"
+                      padding="10px 12px"
+                      style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}
+                    >
+                      {/* Левая квадратная иконка сервера 46×46 без рамки */}
+                      <div
+                        style={{
+                          width: '46px',
+                          height: '46px',
+                          borderRadius: 'var(--dv-radius-md)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          overflow: 'hidden',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {hasImageIcon ? (
+                          <img
+                            src={getSafeBgUrl(currentPack.icon)}
+                            alt=""
+                            onError={() => setPackIconFailed(true)}
+                            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+                          />
+                        ) : typeof currentPack.icon === 'string' && currentPack.icon.startsWith('fa-') ? (
+                          <i className={currentPack.icon} style={{ fontSize: '20px', color: 'var(--dl-accent)' }} />
+                        ) : (
+                          <i className="fa-solid fa-server" style={{ fontSize: '19px', color: 'var(--dl-accent)', opacity: 0.9 }} />
+                        )}
+                      </div>
+
+                      {/* Центр + правый верхний угол (онлайн, 5-полосный сигнал, обновление) */}
+                      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                        {/* Строка 1: Название + кнопка копирования IP слева | X/20 + 5-bar signal + refresh справа */}
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: 0, flex: 1 }}>
+                            <span
+                              title={currentPack.name}
+                              style={{
+                                fontSize: '13.5px',
+                                fontWeight: 700,
+                                color: 'var(--dv-text-primary)',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                minWidth: 0,
+                              }}
+                            >
+                              {currentPack.name}
+                            </span>
+
+                            {serverStatus.publicAddress && (
+                              <button
+                                type="button"
+                                onClick={handleCopyServerIp}
+                                title={serverStatus.publicAddress}
+                                data-copied={ipCopied ? 'true' : 'false'}
+                                className="dl-server-ip-badge"
+                                style={{ flexShrink: 0 }}
+                              >
+                                <i className={`fa-solid ${ipCopied ? 'fa-check' : 'fa-copy'}`} style={{ fontSize: '9.5px', flexShrink: 0 }} />
+                                <span>
+                                  {ipCopied
+                                    ? (isRu ? 'Скопировано!' : 'Copied!')
+                                    : (isRu ? 'Скопировать' : 'Copy')}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                            <span className="dl-mono" style={{ fontSize: '12px', fontWeight: 700, lineHeight: 1 }}>
+                              <span style={{ color: isOnline ? 'var(--dv-text-primary)' : 'var(--dv-text-muted)' }}>
+                                {isOnline ? playersOnline : 0}
+                              </span>
+                              <span style={{ color: 'var(--dv-text-muted)', fontWeight: 500 }}>
+                                /{isOnline ? maxPlayers : 0}
+                              </span>
+                            </span>
+
+                            <ServerSignalIcon isOnline={isOnline} tps={tpsVal} />
+
+                            <DvIconButton
+                              icon={serverStatusRefreshing ? 'fa-arrows-rotate fa-spin' : 'fa-arrows-rotate'}
+                              label={isRu ? 'Обновить статус' : 'Refresh status'}
+                              variant="ghost"
+                              size={22}
+                              disabled={serverStatusRefreshing}
+                              onClick={() => fetchServerStatus(currentPack.id, true)}
+                            />
+                          </div>
+                        </div>
+
+                        {/* Строка 2: TPS · MSPT (или оффлайн) */}
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            flexWrap: 'wrap',
+                            fontSize: '11.5px',
+                            lineHeight: 1.25,
+                            color: 'var(--dv-text-secondary)',
+                            minWidth: 0,
+                          }}
+                        >
+                          {isOnline ? (
+                            <>
+                              <span className="dl-mono" style={{ fontWeight: 700, color: tpsColor }}>
+                                TPS {tpsVal !== null ? tpsVal.toFixed(1) : '—'}
+                              </span>
+                              {msptVal !== null && (
+                                <>
+                                  <span style={{ opacity: 0.38 }}>·</span>
+                                  <span className="dl-mono" style={{ color: 'var(--dv-text-muted)' }}>
+                                    {msptVal.toFixed(1)} ms
+                                  </span>
+                                </>
+                              )}
+                            </>
+                          ) : (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: 'var(--dv-danger)', fontWeight: 600 }}>
+                              <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--dv-danger)' }} />
+                              {isRu ? 'Сервер оффлайн' : 'Server Offline'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </GlassPanel>
+
+                    {/* Карточка 2: Игроки онлайн на сервере с крутящимися 3D головами */}
+                    <GlassPanel
+                      variant="glass"
+                      padding="9px 14px"
+                      style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                        <span className="dl-eyebrow" style={{ fontSize: '10px' }}>
+                          {isRu ? 'Игроки онлайн' : 'Players Online'}
+                        </span>
+                        <span
+                          className="dl-mono"
+                          style={{
+                            fontSize: '10.5px',
+                            fontWeight: 700,
+                            padding: '1px 7px',
+                            borderRadius: 'var(--dv-radius-sm)',
+                            background: isOnline && playersList.length > 0 ? 'var(--dl-accent-soft)' : 'rgba(255,255,255,0.06)',
+                            border: `1px solid ${isOnline && playersList.length > 0 ? 'var(--dl-accent-border)' : 'var(--dl-border)'}`,
+                            color: isOnline && playersList.length > 0 ? 'var(--dl-accent)' : 'var(--dv-text-muted)',
+                          }}
+                        >
+                          {isOnline ? playersList.length : 0}
+                        </span>
+                      </div>
+
+                      {!isOnline ? (
+                        <div style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)', padding: '1px 0' }}>
+                          {isRu ? 'Сервер недоступен' : 'Server unavailable'}
+                        </div>
+                      ) : playersList.length === 0 ? (
+                        <div style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)', padding: '1px 0' }}>
+                          {isRu ? 'На сервере сейчас никого нет' : 'No players online right now'}
+                        </div>
+                      ) : (
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '2px 2px 1px 2px',
+                            ...(playersList.length > 14
+                              ? { maxHeight: '112px', overflowY: 'auto', paddingRight: '4px' }
+                              : { overflow: 'visible' }),
+                          }}
+                        >
+                          {playersList.map((player, idx) => (
+                            <MinecraftHead3D
+                              key={player.id ?? player.name}
+                              username={player.name}
+                              skinUrl={player.skinUrl}
+                              size={headSize}
+                              index={idx}
+                              onClick={onOpenUserProfile ? () => onOpenUserProfile(player) : undefined}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </GlassPanel>
+                  </>
+                );
+              })()}
+
+              {/* Карточка: Сейчас играют в сборку (работает для официальных и кастомных сборок) */}
+              {showPackPlayers && currentPack?.name && (
+                <GlassPanel
+                  variant="glass"
+                  padding="9px 14px"
+                  style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                    <span className="dl-eyebrow" style={{ fontSize: '10px' }}>
+                      {isRu ? 'Сейчас играют в сборку' : 'Playing This Pack'}
+                    </span>
+                    <span
+                      className="dl-mono"
+                      style={{
+                        fontSize: '10.5px',
+                        fontWeight: 700,
+                        padding: '1px 7px',
+                        borderRadius: 'var(--dv-radius-sm)',
+                        background: packPlayers.length > 0 ? 'var(--dl-accent-soft)' : 'rgba(255,255,255,0.06)',
+                        border: `1px solid ${packPlayers.length > 0 ? 'var(--dl-accent-border)' : 'var(--dl-border)'}`,
+                        color: packPlayers.length > 0 ? 'var(--dl-accent)' : 'var(--dv-text-muted)',
+                      }}
+                    >
+                      {packPlayers.length}
+                    </span>
+                  </div>
+
+                  {packPlayers.length === 0 ? (
+                    <div style={{ fontSize: '11.5px', color: 'var(--dv-text-muted)', padding: '1px 0' }}>
+                      {isRu ? 'Пока никто не в игре' : 'Nobody is playing right now'}
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '2px 2px 1px 2px',
+                        ...(packPlayers.length > 14
+                          ? { maxHeight: '112px', overflowY: 'auto', paddingRight: '4px' }
+                          : { overflow: 'visible' }),
+                      }}
+                    >
+                      {packPlayers.map((player, idx) => (
+                        <MinecraftHead3D
+                          key={player.id ?? player.name}
+                          username={player.name}
+                          skinUrl={player.skinUrl}
+                          size={headSize}
+                          index={idx}
+                          onClick={onOpenUserProfile ? () => onOpenUserProfile(player) : undefined}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </GlassPanel>
+              )}
+
               <GlassPanel
                 variant="glass"
-                padding="16px 18px"
+                padding={isCompactRightCol ? '10px 14px' : '16px 18px'}
                 style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}
               >
                 <div style={{ minWidth: 0 }}>
-                  <div className="dl-eyebrow" style={{ marginBottom: '4px' }}>
+                  <div className="dl-eyebrow" style={{ marginBottom: isCompactRightCol ? '2px' : '4px' }}>
                     {isRu ? 'Время в игре' : 'Playtime'}
                   </div>
-                  <div className="dl-display dl-mono" style={{ fontSize: '21px', color: 'var(--dv-text-primary)' }}>
+                  <div className="dl-display dl-mono" style={{ fontSize: isCompactRightCol ? '17.5px' : '21px', color: 'var(--dv-text-primary)' }}>
                     {formatPlaytime(playtime, t)}
                   </div>
                 </div>
                 <i className="fa-regular fa-clock" style={{ fontSize: '16px', color: 'var(--dl-accent)', opacity: 0.85, flexShrink: 0 }} />
               </GlassPanel>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: isCompactRightCol ? '8px' : '10px' }}>
                 <GlassPanel
                   variant="glass"
-                  padding="14px 16px"
+                  padding={isCompactRightCol ? '9px 14px' : '14px 16px'}
                   onClick={openPackSettings || openSettings}
-                  style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '4px' }}
+                  style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: isCompactRightCol ? '2px' : '4px' }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <span className="dl-eyebrow">{isRu ? 'Память RAM' : 'Memory'}</span>
                     <i className="fa-solid fa-memory" style={{ fontSize: '11px', color: 'var(--dl-accent)' }} />
                   </div>
-                  <div className="dl-display dl-mono" style={{ fontSize: '17px', color: 'var(--dv-text-primary)' }}>
+                  <div className="dl-display dl-mono" style={{ fontSize: isCompactRightCol ? '15px' : '17px', color: 'var(--dv-text-primary)' }}>
                     {effectiveSettings.ram} {isRu ? 'ГБ' : 'GB'}
                   </div>
                 </GlassPanel>
 
                 <GlassPanel
                   variant="glass"
-                  padding="14px 16px"
+                  padding={isCompactRightCol ? '9px 14px' : '14px 16px'}
                   onClick={openPackSettings || openSettings}
-                  style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '4px' }}
+                  style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: isCompactRightCol ? '2px' : '4px' }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <span className="dl-eyebrow">{isRu ? 'Режим сети' : 'Network'}</span>
                     <i className="fa-solid fa-network-wired" style={{ fontSize: '11px', color: 'var(--dl-accent)' }} />
                   </div>
-                  <div className="dl-display" style={{ fontSize: '17px', color: 'var(--dv-text-primary)' }}>
+                  <div className="dl-display" style={{ fontSize: isCompactRightCol ? '15px' : '17px', color: 'var(--dv-text-primary)' }}>
                     {effectiveSettings.playMode === 'connect' ? (isRu ? 'Клиент' : 'Client') : (isRu ? 'Хост' : 'Host')}
                   </div>
                 </GlassPanel>
               </div>
             </div>
-          )}
+            );
+          })()}
         </div>
       </div>
     </div>

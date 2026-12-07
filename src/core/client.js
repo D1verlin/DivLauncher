@@ -304,12 +304,97 @@ const { Client, Authenticator } = require('minecraft-launcher-core');
 })();
 
 const { getBuildsDir, setBuildsDir, getDefaultBuildsDir, resolveClientPath, resolveServerPath } = require('./buildsConfig');
+const { setIdleStatus, setPlayingStatus } = require('./discord');
 
 const launcher = new Client();
 let gameProcess = null;
 let activeGamePackId = null;
 let activeGameClientDir = null;
 let currentLaunchLogFile = null;
+let activeGameSession = null;
+let pendingPlaytimeDeltas = {};
+let pendingCrash = null;
+
+const GAME_START_REGEX = /Setting user:|LWJGL|Backend library|Sound engine started|Created:/i;
+
+function getPendingPlaytimePath() {
+  return path.join(app.getPath('userData'), 'pending_playtime.json');
+}
+
+function loadPendingPlaytimeDeltas() {
+  try {
+    const filePath = getPendingPlaytimePath();
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        for (const [packId, secs] of Object.entries(parsed)) {
+          const n = Number(secs);
+          if (Number.isFinite(n) && n > 0) {
+            pendingPlaytimeDeltas[packId] = (pendingPlaytimeDeltas[packId] || 0) + Math.floor(n);
+          }
+        }
+      }
+    }
+  } catch (e) {
+    console.warn('[DivLauncher] Failed to load pending_playtime.json:', e.message);
+  }
+}
+
+function savePendingPlaytimeDeltas() {
+  try {
+    const filePath = getPendingPlaytimePath();
+    const clean = {};
+    let hasAny = false;
+    for (const [packId, secs] of Object.entries(pendingPlaytimeDeltas)) {
+      const n = Math.floor(Number(secs) || 0);
+      if (n > 0) {
+        clean[packId] = n;
+        hasAny = true;
+      }
+    }
+    if (!hasAny) {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      return;
+    }
+    fs.writeFileSync(filePath, JSON.stringify(clean, null, 2));
+  } catch (e) {
+    console.warn('[DivLauncher] Failed to save pending_playtime.json:', e.message);
+  }
+}
+
+function addPendingPlaytime(packId, elapsedSec) {
+  if (!packId) return;
+  const secs = Math.floor(Number(elapsedSec) || 0);
+  if (secs <= 0) return;
+  pendingPlaytimeDeltas[packId] = (pendingPlaytimeDeltas[packId] || 0) + secs;
+  savePendingPlaytimeDeltas();
+}
+
+async function updateMainOnlineActivity(activity, gameName) {
+  try {
+    let token = global.launcherAuthToken;
+    let isOffline = false;
+    const cacheFile = path.join(app.getPath('userData'), 'custom_auth_cache.json');
+    if (fs.existsSync(cacheFile)) {
+      try {
+        const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+        if (cached.isOffline) isOffline = true;
+        if (!token && cached.webToken) token = cached.webToken;
+      } catch (_) {}
+    }
+    if (isOffline || !token || token === 'offline') return;
+    const headers = { Authorization: `Bearer ${token}` };
+    await Promise.allSettled([
+      axios.post(`${AUTH_SERVER}/api/profile/customize`, {
+        current_activity: activity,
+        current_game: gameName || null
+      }, { headers, timeout: 5000 }),
+      axios.post(`${AUTH_SERVER}/api/user/heartbeat`, {
+        status: activity === 'offline' ? 'offline' : 'online'
+      }, { headers, timeout: 5000 })
+    ]);
+  } catch (_) {}
+}
 
 const SHA1_HASH_REGEX = /^[0-9a-f]{40}$/i;
 
@@ -1667,7 +1752,60 @@ async function ensureAuthlibInjector(event) {
   return injectorPath;
 }
 
-module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
+module.exports = function(ipcMain, {
+  releaseLocalFileHandles,
+  sendToMainWindow,
+  enterTrayMode,
+  restoreMainWindow,
+  updateTrayContext,
+  exitAppKeepingGame,
+  isInTrayMode,
+  isServerRunning,
+  getServerLogBuffer
+} = {}) {
+  loadPendingPlaytimeDeltas();
+
+  const replyToWindow = (event, channel, ...args) => {
+    if (typeof sendToMainWindow === 'function') {
+      return sendToMainWindow(channel, ...args);
+    }
+    try {
+      if (event && event.sender && !event.sender.isDestroyed()) {
+        event.reply(channel, ...args);
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  };
+
+  ipcMain.handle('get-runtime-state', () => {
+    const deltasToReturn = { ...pendingPlaytimeDeltas };
+    pendingPlaytimeDeltas = {};
+    savePendingPlaytimeDeltas();
+
+    const crashToReturn = pendingCrash;
+    pendingCrash = null;
+
+    const runningGame = (activeGameSession && activeGameSession.running && gameProcess && !gameProcess.killed)
+      ? {
+          packId: activeGameSession.packId,
+          packName: activeGameSession.packName,
+          startedAt: activeGameSession.startedAt || Date.now()
+        }
+      : null;
+
+    const runningServer = typeof isServerRunning === 'function' ? Boolean(isServerRunning()) : false;
+    const serverLogs = typeof getServerLogBuffer === 'function' ? getServerLogBuffer() : [];
+
+    return {
+      runningGame,
+      runningServer,
+      pendingPlaytimeDeltas: deltasToReturn,
+      pendingCrash: crashToReturn,
+      serverLogs
+    };
+  });
+
   ipcMain.handle('select-folder', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog({
       title: 'Выберите папку для сборок',
@@ -1725,9 +1863,18 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
   });
 
   ipcMain.on('launch-game', async (event, options) => {
+    const safeEvent = { reply: (channel, ...args) => replyToWindow(event, channel, ...args) };
     try {
       const pack = options.pack;
       const gameRoot = resolveClientPath(pack.clientDir);
+      const afterLaunchMode = options.afterLaunchMode || 'tray';
+      const lang = options.lang || 'ru';
+      const serverActive = typeof isServerRunning === 'function' ? Boolean(isServerRunning()) : false;
+      let effectiveMode = afterLaunchMode;
+      if (afterLaunchMode === 'close' && serverActive) {
+        effectiveMode = 'tray';
+        sysLog(`[launch-game] Local host server is active, falling back from 'close' to 'tray'.`);
+      }
 
       // Инициализируем файл логов запуска в папке сборки
       try {
@@ -1739,10 +1886,15 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
       }
 
       sysLog("=== [launch-game] START ===");
-      sysLog("Options RAM:", options.ram, "PlayMode:", options.playMode, "JavaPath setting:", options.javaPath);
+      sysLog("Options RAM:", options.ram, "PlayMode:", options.playMode, "JavaPath setting:", options.javaPath, "AfterLaunchMode:", afterLaunchMode, "EffectiveMode:", effectiveMode);
       sysLog(`Pack ID: ${pack.id}, Name: ${pack.name}, Version: ${pack.mcVersion}, Loader: ${pack.loaderType}`);
       sysLog(`Game root directory: ${gameRoot}`);
       launcher.removeAllListeners();
+      if (activeGameSession) {
+        if (activeGameSession.confirmTimer) clearTimeout(activeGameSession.confirmTimer);
+        if (activeGameSession.heartbeatTimer) clearInterval(activeGameSession.heartbeatTimer);
+        activeGameSession = null;
+      }
       if (!fs.existsSync(gameRoot)) {
         sysLog(`Creating game root directory: ${gameRoot}`);
         fs.mkdirSync(gameRoot, { recursive: true });
@@ -1799,7 +1951,7 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
       }
 
       if (!activeJavaPath) {
-        activeJavaPath = await ensureJava(event, javaVersion, 'javaw.exe');
+        activeJavaPath = await ensureJava(safeEvent, javaVersion, 'javaw.exe');
       }
       sysLog(`Active Java path resolved: ${activeJavaPath}`);
 
@@ -1811,19 +1963,19 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
 
       if (clientLoaderType !== 'vanilla') {
         sysLog(`Resolving installer/loader...`);
-        installerPath = await ensureLoader(event, pack);
+        installerPath = await ensureLoader(safeEvent, pack);
         sysLog(`Installer path resolved: ${installerPath}`);
       }
       
       let authlibPath = null;
       if (!isOffline) {
         sysLog(`Checking authlib injector...`);
-        authlibPath = await ensureAuthlibInjector(event);
+        authlibPath = await ensureAuthlibInjector(safeEvent);
         sysLog(`Authlib injector path: ${authlibPath}`);
       }
       
       sysLog(`Syncing modpack files...`);
-      await syncModpack(event, gameRoot, pack);
+      await syncModpack(safeEvent, gameRoot, pack);
       sysLog(`Modpack sync complete.`);
 
       let customArgs = [];
@@ -1842,7 +1994,8 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
       const resolvedMinRam = (options.minRam && String(options.minRam).trim()) ? String(options.minRam).trim() : "2G";
       let opts = {
         clientPackage: null, authorization: auth, root: gameRoot,
-        memory: { max: options.ram, min: resolvedMinRam }, javaPath: activeJavaPath, overrides: { detached: false, maxSockets: 8 },
+        memory: { max: options.ram, min: resolvedMinRam }, javaPath: activeJavaPath,
+        overrides: { detached: effectiveMode === 'close', maxSockets: 8 },
         customArgs: customArgs,
         window: {
           width: options.width || "1280",
@@ -1858,7 +2011,7 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
         const versionDir = path.join(gameRoot, 'versions', fabricVersionName);
         if (!fs.existsSync(versionDir)) {
           sysLog(`Installing ${isFabric ? 'Fabric' : 'Quilt'} core to: ${versionDir}`);
-          event.reply('launch-progress', { stage: 'init', percent: 0, detail: `Установка ядра ${isFabric ? 'Fabric' : 'Quilt'}...` });
+          safeEvent.reply('launch-progress', { stage: 'init', percent: 0, detail: `Установка ядра ${isFabric ? 'Fabric' : 'Quilt'}...` });
           const profilesPath = path.join(gameRoot, 'launcher_profiles.json');
           if (!fs.existsSync(profilesPath)) fs.writeFileSync(profilesPath, JSON.stringify({ profiles: {} }));
           
@@ -1958,10 +2111,91 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
       const preferredAssetId = (opts.version && (opts.version.custom || opts.version.number)) || pack.mcVersion;
       const resolveAssetHash = createAssetHashResolver(gameRoot, preferredAssetId);
 
+      const session = {
+        packId: pack.id || null,
+        packName: pack.name || 'Minecraft',
+        clientDir: pack.clientDir || null,
+        startedAt: null,
+        running: true,
+        afterLaunchMode,
+        effectiveMode,
+        lang,
+        username: options.username || null,
+        isOffline,
+        confirmedStart: false,
+        confirmTimer: null,
+        heartbeatTimer: null,
+        unrefed: false
+      };
+
+      const confirmGameStarted = (triggerReason) => {
+        if (!session.running || session.confirmedStart) return;
+        if (!gameProcess || gameProcess.killed || gameProcess.exitCode !== null) return;
+        session.confirmedStart = true;
+        if (session.confirmTimer) {
+          clearTimeout(session.confirmTimer);
+          session.confirmTimer = null;
+        }
+        session.startedAt = Date.now();
+        sysLog(`[launch-game] Game start confirmed (${triggerReason}). Effective mode: ${effectiveMode}`);
+
+        try {
+          setPlayingStatus(session.packName, session.username, session.isOffline, session.lang);
+        } catch (err) {
+          sysLog(`[Discord RPC] setPlayingStatus error: ${err.message}`);
+        }
+
+        updateMainOnlineActivity('playing', session.packName);
+        if (session.heartbeatTimer) clearInterval(session.heartbeatTimer);
+        session.heartbeatTimer = setInterval(() => {
+          if (session.running) {
+            updateMainOnlineActivity('playing', session.packName);
+          }
+        }, 3 * 60 * 1000);
+
+        if (effectiveMode === 'tray') {
+          if (typeof enterTrayMode === 'function') {
+            const hasRunningServer = typeof isServerRunning === 'function' ? Boolean(isServerRunning()) : false;
+            enterTrayMode({ activePackName: session.packName, hasRunningServer });
+          }
+        } else if (effectiveMode === 'close') {
+          session.unrefed = true;
+          try {
+            if (gameProcess) {
+              if (gameProcess.stdout) {
+                gameProcess.stdout.removeAllListeners();
+                gameProcess.stdout.destroy();
+              }
+              if (gameProcess.stderr) {
+                gameProcess.stderr.removeAllListeners();
+                gameProcess.stderr.destroy();
+              }
+              if (gameProcess.stdin) {
+                gameProcess.stdin.destroy();
+              }
+              if (typeof gameProcess.unref === 'function') {
+                gameProcess.unref();
+              }
+            }
+          } catch (detachErr) {
+            sysLog(`[launch-game] Error detaching gameProcess: ${detachErr.message}`);
+          }
+          if (session.heartbeatTimer) {
+            clearInterval(session.heartbeatTimer);
+            session.heartbeatTimer = null;
+          }
+          setTimeout(() => {
+            if (typeof exitAppKeepingGame === 'function') {
+              exitAppKeepingGame();
+            }
+          }, 150);
+        }
+      };
+
       launcher.on('download-status', (e) => {
         sysLog(`[MCLC download-status] Name: ${e.name}, Progress: ${e.current}/${e.total}`);
         const detail = formatMclcDownloadStatusDetail(e, resolveAssetHash, latestProgressByType);
-        event.reply('launch-progress', { stage: 'download_assets', percent: overallAssetsPercent, detail });
+        safeEvent.reply('launch-progress', { stage: 'download_assets', percent: overallAssetsPercent, detail });
       });
       launcher.on('progress', (e) => {
         sysLog(`[MCLC progress] Type: ${e.type}, Task: ${e.task}/${e.total}`);
@@ -1988,23 +2222,91 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
         }
 
         const detail = formatMclcProgressDetail(e.type, e.task, e.total);
-        event.reply('launch-progress', { stage: 'download_assets', percent: overallAssetsPercent, detail });
+        safeEvent.reply('launch-progress', { stage: 'download_assets', percent: overallAssetsPercent, detail });
       });
-      launcher.on('close', () => {
-        sysLog(`[MCLC close] Game process closed.`);
+      launcher.on('close', (code) => {
+        sysLog(`[MCLC close] Game process closed with code: ${code}`);
+        session.running = false;
+        if (session.confirmTimer) {
+          clearTimeout(session.confirmTimer);
+          session.confirmTimer = null;
+        }
+        if (session.heartbeatTimer) {
+          clearInterval(session.heartbeatTimer);
+          session.heartbeatTimer = null;
+        }
+
+        const elapsedSec = session.startedAt
+          ? Math.max(0, Math.floor((Date.now() - session.startedAt) / 1000))
+          : 0;
+
         gameProcess = null;
         activeGamePackId = null;
         activeGameClientDir = null;
-        event.reply('launch-closed');
+        if (activeGameSession === session) {
+          activeGameSession = null;
+        }
+
+        if (session.unrefed) return;
+
+        try {
+          setIdleStatus(session.username, session.isOffline, session.lang);
+        } catch (err) {
+          sysLog(`[Discord RPC] setIdleStatus error: ${err.message}`);
+        }
+        updateMainOnlineActivity('online', null);
+
+        const inTray = typeof isInTrayMode === 'function' ? Boolean(isInTrayMode()) : false;
+        const isCrash = code !== 0 && code !== null && code !== undefined;
+
+        if (inTray) {
+          if (elapsedSec > 0 && session.packId) {
+            addPendingPlaytime(session.packId, elapsedSec);
+          }
+          if (isCrash) {
+            pendingCrash = {
+              packId: session.packId,
+              packName: session.packName,
+              code,
+              timestamp: Date.now()
+            };
+          }
+          if (typeof restoreMainWindow === 'function') {
+            restoreMainWindow();
+          }
+        } else {
+          const delivered = safeEvent.reply('launch-closed', {
+            code,
+            packId: session.packId,
+            packName: session.packName,
+            elapsedSec
+          });
+          if (!delivered) {
+            if (elapsedSec > 0 && session.packId) {
+              addPendingPlaytime(session.packId, elapsedSec);
+            }
+            if (isCrash) {
+              pendingCrash = {
+                packId: session.packId,
+                packName: session.packName,
+                code,
+                timestamp: Date.now()
+              };
+            }
+          }
+        }
       });
       
       launcher.on('debug', (e) => {
         sysLog(`[MC DEBUG]: ${e}`);
-        event.reply('launch-progress', '[LOG]' + e);
+        safeEvent.reply('launch-progress', '[LOG]' + e);
       });
       launcher.on('data', (e) => {
         sysLog(`[MC DATA]: ${e}`);
-        event.reply('launch-progress', '[LOG]' + e);
+        safeEvent.reply('launch-progress', '[LOG]' + e);
+        if (!session.confirmedStart && typeof e === 'string' && GAME_START_REGEX.test(e)) {
+          confirmGameStarted('mc-log');
+        }
       });
 
       // Автонастройка CustomSkinLoader
@@ -2064,8 +2366,16 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
       gameProcess = await launcher.launch(opts);
       activeGamePackId = pack.id || null;
       activeGameClientDir = pack.clientDir || null;
+      activeGameSession = session;
       sysLog(`Minecraft launch command completed (process spawned).`);
-      event.reply('launch-progress', { stage: 'launch', percent: 100, detail: 'Запуск Minecraft...' });
+      safeEvent.reply('launch-progress', { stage: 'launch', percent: 100, detail: 'Запуск Minecraft...' });
+
+      if (gameProcess && !session.confirmedStart) {
+        session.confirmTimer = setTimeout(() => {
+          session.confirmTimer = null;
+          confirmGameStarted('12s-fallback');
+        }, 12000);
+      }
     } catch (error) {
       sysLog(`[launch-game] CRITICAL ERROR: ${error.stack || error.message}`);
       const status = error?.response?.status || error?.status;
@@ -2074,7 +2384,7 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
       if (status && reqUrl && !userMsg.includes(reqUrl)) {
         userMsg = `HTTP ${status} (${reqUrl}): ${userMsg}`;
       }
-      event.reply('launch-error', userMsg);
+      safeEvent.reply('launch-error', userMsg);
     }
   });
   ipcMain.on('kill-game', () => {
@@ -2993,6 +3303,175 @@ module.exports = function(ipcMain, { releaseLocalFileHandles } = {}) {
         errMsg = resData.errorMessage || resData.error || errMsg;
       }
       logger.log("delete-admin-badge failed:", errMsg);
+      return { success: false, error: errMsg };
+    }
+  });
+
+  // --- PACK SERVER STATUS (RCON) ---
+  ipcMain.handle('get-pack-server-status', async (event, packId) => {
+    try {
+      const cleanPackId = String(packId || '').trim();
+      if (!cleanPackId) return { configured: false };
+      const response = await axios.get(`${AUTH_SERVER}/api/server-status/${encodeURIComponent(cleanPackId)}`, {
+        timeout: 6000,
+      });
+      return response.data || { configured: false };
+    } catch (err) {
+      return { configured: false };
+    }
+  });
+
+  ipcMain.handle('get-pack-players', async (_event, packName) => {
+    try {
+      const cleanPackName = String(packName || '').trim();
+      if (!cleanPackName) return { players: [] };
+      const response = await axios.get(`${AUTH_SERVER}/api/pack-players?pack=${encodeURIComponent(cleanPackName)}`, {
+        timeout: 6000,
+      });
+      const data = response.data;
+      if (data && Array.isArray(data.players)) {
+        return { players: data.players };
+      }
+      return { players: [] };
+    } catch (err) {
+      return { players: [] };
+    }
+  });
+
+  ipcMain.handle('admin-get-pack-server', async (event, packId) => {
+    const logger = createLogger();
+    try {
+      const cleanPackId = String(packId || '').trim();
+      if (!cleanPackId) return { success: false, error: 'ID сборки не указан' };
+      const cacheFile = getCustomCacheFile();
+      if (!fs.existsSync(cacheFile)) {
+        return { success: false, error: 'Вы не авторизованы' };
+      }
+      const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      const webToken = cached.webToken;
+      if (!webToken) {
+        return { success: false, error: 'Токен веб-авторизации не найден' };
+      }
+
+      const response = await axios.get(`${AUTH_SERVER}/api/admin/pack-servers/${encodeURIComponent(cleanPackId)}`, {
+        headers: { 'Authorization': `Bearer ${webToken}` },
+        timeout: 8000,
+      });
+      return { success: true, ...(response.data || {}) };
+    } catch (err) {
+      if (err.response && err.response.status === 404) {
+        return { success: true, configured: false };
+      }
+      let errMsg = err.message;
+      if (err.response && err.response.data) {
+        const resData = err.response.data;
+        errMsg = resData.errorMessage || resData.error || errMsg;
+      }
+      logger.log('admin-get-pack-server failed:', errMsg);
+      return { success: false, error: errMsg };
+    }
+  });
+
+  ipcMain.handle('admin-save-pack-server', async (event, packId, config) => {
+    const logger = createLogger();
+    try {
+      const cleanPackId = String(packId || '').trim();
+      if (!cleanPackId) return { success: false, error: 'ID сборки не указан' };
+      const cacheFile = getCustomCacheFile();
+      if (!fs.existsSync(cacheFile)) {
+        return { success: false, error: 'Вы не авторизованы' };
+      }
+      const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      const webToken = cached.webToken;
+      if (!webToken) {
+        return { success: false, error: 'Токен веб-авторизации не найден' };
+      }
+
+      const response = await axios.put(
+        `${AUTH_SERVER}/api/admin/pack-servers/${encodeURIComponent(cleanPackId)}`,
+        config || {},
+        {
+          headers: { 'Authorization': `Bearer ${webToken}` },
+          timeout: 8000,
+        }
+      );
+      return { success: true, ...(response.data || {}) };
+    } catch (err) {
+      let errMsg = err.message;
+      if (err.response && err.response.data) {
+        const resData = err.response.data;
+        errMsg = resData.errorMessage || resData.error || errMsg;
+      }
+      logger.log('admin-save-pack-server failed:', errMsg);
+      return { success: false, error: errMsg };
+    }
+  });
+
+  ipcMain.handle('admin-test-pack-server', async (event, packId, config) => {
+    const logger = createLogger();
+    try {
+      const cleanPackId = String(packId || '').trim();
+      if (!cleanPackId) return { success: false, online: false, error: 'ID сборки не указан' };
+      const cacheFile = getCustomCacheFile();
+      if (!fs.existsSync(cacheFile)) {
+        return { success: false, online: false, error: 'Вы не авторизованы' };
+      }
+      const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      const webToken = cached.webToken;
+      if (!webToken) {
+        return { success: false, online: false, error: 'Токен веб-авторизации не найден' };
+      }
+
+      const response = await axios.post(
+        `${AUTH_SERVER}/api/admin/pack-servers/${encodeURIComponent(cleanPackId)}/test`,
+        config || {},
+        {
+          headers: { 'Authorization': `Bearer ${webToken}` },
+          timeout: 10000,
+        }
+      );
+      return response.data || { success: false, online: false, error: 'Пустой ответ от сервера' };
+    } catch (err) {
+      let errMsg = err.message;
+      if (err.response && err.response.data) {
+        const resData = err.response.data;
+        errMsg = resData.errorMessage || resData.error || errMsg;
+      }
+      logger.log('admin-test-pack-server failed:', errMsg);
+      return { success: false, online: false, error: errMsg };
+    }
+  });
+
+  ipcMain.handle('admin-delete-pack-server', async (event, packId) => {
+    const logger = createLogger();
+    try {
+      const cleanPackId = String(packId || '').trim();
+      if (!cleanPackId) return { success: false, error: 'ID сборки не указан' };
+      const cacheFile = getCustomCacheFile();
+      if (!fs.existsSync(cacheFile)) {
+        return { success: false, error: 'Вы не авторизованы' };
+      }
+      const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      const webToken = cached.webToken;
+      if (!webToken) {
+        return { success: false, error: 'Токен веб-авторизации не найден' };
+      }
+
+      const response = await axios.delete(
+        `${AUTH_SERVER}/api/admin/pack-servers/${encodeURIComponent(cleanPackId)}`,
+        {
+          headers: { 'Authorization': `Bearer ${webToken}` },
+          timeout: 8000,
+        }
+      );
+      return { success: true, ...(response.data || {}) };
+    } catch (err) {
+      let errMsg = err.message;
+      if (err.response && err.response.data) {
+        const resData = err.response.data;
+        errMsg = resData.errorMessage || resData.error || errMsg;
+      }
+      logger.log('admin-delete-pack-server failed:', errMsg);
       return { success: false, error: errMsg };
     }
   });

@@ -22,13 +22,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onServerStatus: (callback) => ipcRenderer.on('server-status', callback),
   onServerPlayers: (callback) => ipcRenderer.on('server-players', callback),
 
+  // --- RUNTIME STATE & TRAY MODE ---
+  getRuntimeState: () => ipcRenderer.invoke('get-runtime-state'),
+  onEnteringTrayMode: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('entering-tray-mode', handler);
+    return () => ipcRenderer.removeListener('entering-tray-mode', handler);
+  },
+
   // --- CLEANUP (для предотвращения утечек IPC-слушателей) ---
   removeAllListeners: (channel) => {
     const ALLOWED_CHANNELS = [
       'update-available', 'update-progress', 'update-downloaded', 'update-not-available',
       'server-log', 'server-status', 'server-players',
       'r2-upload-progress', 'download-progress', 'update-done',
-      'launch-progress', 'launch-error', 'launch-closed', 'import-progress', 'export-progress',
+      'launch-progress', 'launch-error', 'launch-closed', 'entering-tray-mode',
+      'import-progress', 'export-progress',
       'integrity-progress', 'promote-progress'
     ];
     if (ALLOWED_CHANNELS.includes(channel)) {
@@ -93,6 +102,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   createAdminBadge: (badge) => ipcRenderer.invoke('create-admin-badge', badge),
   updateAdminBadge: (id, badge) => ipcRenderer.invoke('update-admin-badge', id, badge),
   deleteAdminBadge: (id) => ipcRenderer.invoke('delete-admin-badge', id),
+  // --- PACK SERVER STATUS (RCON) ---
+  getPackServerStatus: (packId) => ipcRenderer.invoke('get-pack-server-status', packId),
+  getPackPlayers: (packName) => ipcRenderer.invoke('get-pack-players', packName),
+  adminGetPackServer: (packId) => ipcRenderer.invoke('admin-get-pack-server', packId),
+  adminSavePackServer: (packId, config) => ipcRenderer.invoke('admin-save-pack-server', packId, config),
+  adminTestPackServer: (packId, config) => ipcRenderer.invoke('admin-test-pack-server', packId, config),
+  adminDeletePackServer: (packId) => ipcRenderer.invoke('admin-delete-pack-server', packId),
   getCustomPacks: () => ipcRenderer.invoke('get-custom-packs'),
   saveCustomPack: (pack) => ipcRenderer.invoke('save-custom-pack', pack),
   importCustomPack: () => ipcRenderer.invoke('import-custom-pack'),

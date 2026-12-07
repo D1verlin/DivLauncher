@@ -20,6 +20,13 @@ const labelStyle = {
   marginBottom: '6px',
 };
 
+const formatFileSize = (bytes) => {
+  if (typeof bytes !== 'number' || Number.isNaN(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+};
+
 export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, showConfirm, showAlert }) {
   const { t, lang } = useTranslation();
   const isRu = lang === 'ru';
@@ -73,6 +80,29 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
   const [serverLoaderUrl, setServerLoaderUrl] = useState('');
   const [serverLoaderName, setServerLoaderName] = useState('');
   const [autoInstallSkinsRestorer, setAutoInstallSkinsRestorer] = useState(false);
+
+  // Server monitoring state (stored only in backend SQLite, never in modpacks.json)
+  const [serverEnabled, setServerEnabled] = useState(false);
+  const [serverMode, setServerMode] = useState('rcon'); // 'rcon' | 'mod'
+  const [serverPublicAddress, setServerPublicAddress] = useState('');
+  const [rconHost, setRconHost] = useState('');
+  const [rconPort, setRconPort] = useState('25575');
+  const [rconPassword, setRconPassword] = useState('');
+  const [rconHasPassword, setRconHasPassword] = useState(false);
+  const [rconConfigured, setRconConfigured] = useState(false);
+  const [tpsCommand, setTpsCommand] = useState('auto');
+  const [modToken, setModToken] = useState('');
+  const [configCopied, setConfigCopied] = useState(false);
+  const [rconLoading, setRconLoading] = useState(false);
+  const [rconTesting, setRconTesting] = useState(false);
+  const [rconTestResult, setRconTestResult] = useState(null);
+  const rconLoadTokenRef = useRef(0);
+
+  // DivStatus server mod manifest state (cached in component state)
+  const [divStatusManifest, setDivStatusManifest] = useState(null);
+  const [divStatusManifestLoading, setDivStatusManifestLoading] = useState(false);
+  const [divStatusManifestError, setDivStatusManifestError] = useState(false);
+  const divStatusFetchedRef = useRef(false);
 
   const [uploadProgress, setUploadProgress] = useState({});
   const [uploadingField, setUploadingField] = useState(null);
@@ -188,6 +218,65 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
     }
   }, [cleanId, isNew, useZip]);
 
+  useEffect(() => {
+    if (!editingPack || activeFormTab !== 'server' || serverMode !== 'mod') return;
+    if (divStatusFetchedRef.current) return;
+    divStatusFetchedRef.current = true;
+
+    let cancelled = false;
+    setDivStatusManifestLoading(true);
+    setDivStatusManifestError(false);
+
+    const baseUrl = getPublicBaseUrl();
+    fetch(`${baseUrl}/DivLauncher/server-mods/divstatus/manifest.json?t=${Date.now()}`, {
+      cache: 'no-store',
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data) => {
+        if (!cancelled) {
+          setDivStatusManifest(data && Array.isArray(data.mods) ? data : { mods: [] });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDivStatusManifestError(true);
+          divStatusFetchedRef.current = false;
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setDivStatusManifestLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [editingPack, activeFormTab, serverMode]);
+
+  const effectiveServerLoader = (
+    serverLoaderType && serverLoaderType !== 'none' ? serverLoaderType : loaderType || ''
+  ).trim().toLowerCase();
+  const normalizedMcVersion = (mcVersion || '').trim();
+  const matchedDivStatusMod =
+    divStatusManifest && Array.isArray(divStatusManifest.mods)
+      ? divStatusManifest.mods.find(
+          (m) =>
+            String(m.mcVersion || '').trim() === normalizedMcVersion &&
+            String(m.loader || '').trim().toLowerCase() === effectiveServerLoader
+        ) || null
+      : null;
+
+  const handleDownloadDivStatusMod = (entry) => {
+    if (!entry?.url) return;
+    if (typeof window.electronAPI?.openExternalLink === 'function') {
+      window.electronAPI.openExternalLink(entry.url);
+    } else {
+      window.open(entry.url, '_blank', 'noopener,noreferrer');
+    }
+  };
+
   const handleAutoFillLoader = () => {
     if (!mcVersion) {
       alert(isRu ? 'Сначала выберите версию Minecraft!' : 'Please select Minecraft version first!');
@@ -300,6 +389,157 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
     }
   };
 
+  const resetRconState = () => {
+    setServerEnabled(false);
+    setServerMode('rcon');
+    setServerPublicAddress('');
+    setRconHost('');
+    setRconPort('25575');
+    setRconPassword('');
+    setRconHasPassword(false);
+    setRconConfigured(false);
+    setTpsCommand('auto');
+    setModToken('');
+    setConfigCopied(false);
+    setRconLoading(false);
+    setRconTesting(false);
+    setRconTestResult(null);
+  };
+
+  const generateRandomModToken = () => {
+    const bytes = new Uint8Array(16);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i += 1) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  };
+
+  const handleGenerateModToken = () => {
+    setModToken(generateRandomModToken());
+    setConfigCopied(false);
+    setRconTestResult(null);
+  };
+
+  const handleCopyModConfig = async () => {
+    const targetId = cleanId || editingPack?.id || '';
+    if (!targetId) {
+      alert(
+        isRu
+          ? 'Сначала укажите ID сборки на вкладке «Основные»'
+          : 'Please set the Pack ID on the Basic tab first',
+        'error'
+      );
+      return;
+    }
+
+    let tokenToUse = modToken.trim();
+    if (!tokenToUse) {
+      tokenToUse = generateRandomModToken();
+      setModToken(tokenToUse);
+    }
+
+    const toml = [
+      '# DivStatus Server Configuration (config/divstatus-server.toml)',
+      'endpoint = "https://mcauth.diverlin.ru/api/server-status/report"',
+      `packId = "${targetId}"`,
+      `token = "${tokenToUse}"`,
+      'intervalSeconds = 15',
+      '',
+    ].join('\n');
+
+    try {
+      await navigator.clipboard.writeText(toml);
+      setConfigCopied(true);
+      setTimeout(() => setConfigCopied(false), 2500);
+    } catch (err) {
+      alert(
+        isRu
+          ? `Не удалось скопировать конфиг: ${err.message}`
+          : `Failed to copy config: ${err.message}`,
+        'error'
+      );
+    }
+  };
+
+  const handleTestRcon = async () => {
+    const targetId = cleanId || editingPack?.id || '';
+    if (!targetId) {
+      setRconTestResult({
+        ok: false,
+        text: isRu ? 'Сначала укажите ID сборки на вкладке «Основные»' : 'Please set the Pack ID on the Basic tab first',
+      });
+      return;
+    }
+    if (serverMode === 'rcon' && !rconHost.trim()) {
+      setRconTestResult({
+        ok: false,
+        text: isRu ? 'Укажите RCON хост для проверки' : 'Please enter RCON host to test',
+      });
+      return;
+    }
+    if (typeof window.electronAPI?.adminTestPackServer !== 'function') {
+      setRconTestResult({
+        ok: false,
+        text: isRu ? 'API проверки сервера недоступен' : 'Server test API is unavailable',
+      });
+      return;
+    }
+
+    setRconTesting(true);
+    setRconTestResult(null);
+    try {
+      const payload = serverMode === 'mod'
+        ? { mode: 'mod' }
+        : {
+            mode: 'rcon',
+            rconHost: rconHost.trim(),
+            rconPort: Number(rconPort) || 25575,
+            rconPassword: rconPassword || undefined,
+            tpsCommand,
+          };
+
+      const res = await window.electronAPI.adminTestPackServer(targetId, payload);
+
+      if (res && res.success && res.online) {
+        const parts = [isRu ? 'Онлайн' : 'Online'];
+        if (typeof res.tps === 'number' && !Number.isNaN(res.tps)) {
+          parts.push(`${res.tps.toFixed(1)} TPS`);
+        }
+        if (typeof res.mspt === 'number' && !Number.isNaN(res.mspt)) {
+          parts.push(`${res.mspt.toFixed(1)} ms`);
+        }
+        if (typeof res.playersOnline === 'number' && typeof res.maxPlayers === 'number') {
+          parts.push(
+            isRu
+              ? `${res.playersOnline}/${res.maxPlayers} игроков`
+              : `${res.playersOnline}/${res.maxPlayers} players`
+          );
+        }
+        setRconTestResult({ ok: true, text: parts.join(' · ') });
+      } else {
+        setRconTestResult({
+          ok: false,
+          text:
+            res?.error ||
+            (serverMode === 'mod'
+              ? (isRu ? 'Данные от серверного мода ещё не поступали' : 'No data received from server mod yet')
+              : (isRu ? 'Не удалось подключиться к RCON' : 'Failed to connect via RCON')),
+        });
+      }
+    } catch (err) {
+      setRconTestResult({
+        ok: false,
+        text: err.message || (isRu ? 'Ошибка проверки сервера' : 'Server test error'),
+      });
+    } finally {
+      setRconTesting(false);
+    }
+  };
+
   const handleEditClick = (pack) => {
     setEditingPack(pack);
     setIsNew(false);
@@ -328,9 +568,35 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
     setServerLoaderUrl(pack.serverLoaderUrl || '');
     setServerLoaderName(pack.serverLoaderName || '');
     setAutoInstallSkinsRestorer(!!pack.autoInstallSkinsRestorer);
+
+    resetRconState();
+    if (pack.id && typeof window.electronAPI?.adminGetPackServer === 'function') {
+      const token = ++rconLoadTokenRef.current;
+      setRconLoading(true);
+      window.electronAPI.adminGetPackServer(pack.id)
+        .then((res) => {
+          if (rconLoadTokenRef.current !== token) return;
+          if (res && res.success && res.configured) {
+            setRconConfigured(true);
+            setServerEnabled(!!res.enabled);
+            setServerMode(res.mode === 'mod' ? 'mod' : 'rcon');
+            setServerPublicAddress(res.publicAddress || '');
+            setRconHost(res.rconHost || '');
+            setRconPort(String(res.rconPort || 25575));
+            setRconHasPassword(!!res.hasPassword);
+            setTpsCommand(res.tpsCommand || 'auto');
+            setModToken(res.modToken || '');
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (rconLoadTokenRef.current === token) setRconLoading(false);
+        });
+    }
   };
 
   const handleCreateClick = () => {
+    rconLoadTokenRef.current += 1;
     setEditingPack({});
     setIsNew(true);
     setActiveFormTab('basic');
@@ -358,6 +624,7 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
     setServerLoaderUrl('');
     setServerLoaderName('');
     setAutoInstallSkinsRestorer(false);
+    resetRconState();
   };
 
   const handleSave = async (e) => {
@@ -451,11 +718,70 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
         }
       }
 
-      if (manifestWarning) {
+      let rconWarning = '';
+      if (typeof window.electronAPI?.adminSavePackServer === 'function') {
+        const hasMonitoringData = serverEnabled || (serverMode === 'mod' ? Boolean(modToken.trim()) : Boolean(rconHost.trim()));
+        if (hasMonitoringData) {
+          try {
+            const rconRes = await window.electronAPI.adminSavePackServer(cleanId, {
+              enabled: serverEnabled,
+              mode: serverMode,
+              publicAddress: serverPublicAddress.trim(),
+              rconHost: rconHost.trim(),
+              rconPort: Number(rconPort) || 25575,
+              rconPassword,
+              tpsCommand,
+              modToken: modToken.trim(),
+            });
+            if (!rconRes || !rconRes.success) {
+              rconWarning = rconRes?.error || (isRu ? 'Не удалось сохранить настройки мониторинга сервера' : 'Failed to save server monitoring settings');
+            } else if (typeof rconRes.modToken === 'string' && rconRes.modToken) {
+              setModToken(rconRes.modToken);
+            }
+          } catch (rconErr) {
+            rconWarning = rconErr.message || String(rconErr);
+          }
+        } else if (rconConfigured) {
+          try {
+            const rconRes = await window.electronAPI.adminSavePackServer(cleanId, {
+              enabled: false,
+              mode: serverMode,
+              publicAddress: serverPublicAddress.trim(),
+              rconHost: '',
+              rconPort: Number(rconPort) || 25575,
+              rconPassword: '',
+              tpsCommand,
+              modToken: modToken.trim(),
+            });
+            if (!rconRes || !rconRes.success) {
+              rconWarning = rconRes?.error || (isRu ? 'Не удалось отключить мониторинг сервера' : 'Failed to disable server monitoring');
+            }
+          } catch (rconErr) {
+            rconWarning = rconErr.message || String(rconErr);
+          }
+        }
+      }
+
+      if (manifestWarning || rconWarning) {
+        const warnParts = [];
+        if (manifestWarning) {
+          warnParts.push(
+            isRu
+              ? `манифесты R2: ${manifestWarning}`
+              : `R2 manifests: ${manifestWarning}`
+          );
+        }
+        if (rconWarning) {
+          warnParts.push(
+            isRu
+              ? `мониторинг RCON: ${rconWarning}`
+              : `RCON monitoring: ${rconWarning}`
+          );
+        }
         alert(
           isRu
-            ? `Сборка сохранена в modpacks.json, но не удалось автоматически создать файлы на R2: ${manifestWarning}`
-            : `Pack saved to modpacks.json, but failed to auto-create manifest files on R2: ${manifestWarning}`,
+            ? `Сборка сохранена в modpacks.json, но возникли предупреждения (${warnParts.join('; ')})`
+            : `Pack saved to modpacks.json with warnings (${warnParts.join('; ')})`,
           'error'
         );
       } else if (createdFiles.length > 0) {
@@ -921,64 +1247,423 @@ export default function AdminModpacksSection({ onModpacksUpdate, onManageMods, s
           )}
 
           {activeFormTab === 'server' && (
-            <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <span className="dl-eyebrow">{isRu ? 'Конфигурация сервера' : 'Server Configuration'}</span>
-              <div style={{ display: 'grid', gridTemplateColumns: '1.3fr auto auto', gap: '12px', alignItems: 'end' }}>
-                <div>
-                  <label style={labelStyle}>{isRu ? 'Ядро сервера' : 'Server Core'}</label>
-                  <DvSelect
-                    value={serverLoaderType}
-                    options={[
-                      { value: 'none', label: isRu ? 'Не настраивать сервер' : 'Do not configure server' },
-                      { value: 'vanilla', label: 'Vanilla' },
-                      { value: 'forge', label: 'Forge' },
-                      { value: 'fabric', label: 'Fabric' },
-                      { value: 'neoforge', label: 'NeoForge' },
-                      { value: 'hybrid', label: 'Hybrid (Arclight / Mohist)' },
-                    ]}
-                    onChange={(val) => {
-                      setServerLoaderType(val);
-                      if (val !== 'none') handleAutoFillServerLoader(val);
-                    }}
-                  />
+            <>
+              <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <span className="dl-eyebrow">{isRu ? 'Конфигурация сервера' : 'Server Configuration'}</span>
+                <div style={{ display: 'grid', gridTemplateColumns: '1.3fr auto auto', gap: '12px', alignItems: 'end' }}>
+                  <div>
+                    <label style={labelStyle}>{isRu ? 'Ядро сервера' : 'Server Core'}</label>
+                    <DvSelect
+                      value={serverLoaderType}
+                      options={[
+                        { value: 'none', label: isRu ? 'Не настраивать сервер' : 'Do not configure server' },
+                        { value: 'vanilla', label: 'Vanilla' },
+                        { value: 'forge', label: 'Forge' },
+                        { value: 'fabric', label: 'Fabric' },
+                        { value: 'neoforge', label: 'NeoForge' },
+                        { value: 'hybrid', label: 'Hybrid (Arclight / Mohist)' },
+                      ]}
+                      onChange={(val) => {
+                        setServerLoaderType(val);
+                        if (val !== 'none') handleAutoFillServerLoader(val);
+                      }}
+                    />
+                  </div>
+
+                  <DvButton
+                    type="button"
+                    variant="secondary"
+                    icon="fa-wand-magic-sparkles"
+                    loading={loadingServerLoader}
+                    disabled={serverLoaderType === 'none'}
+                    onClick={() => handleAutoFillServerLoader(serverLoaderType)}
+                  >
+                    {loadingServerLoader ? (isRu ? 'Поиск...' : 'Searching...') : (isRu ? 'Автонастройка' : 'Autofill')}
+                  </DvButton>
+
+                  <div style={{ paddingBottom: '8px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <DvToggle
+                      checked={autoInstallSkinsRestorer}
+                      onChange={setAutoInstallSkinsRestorer}
+                      label="SkinsRestorer"
+                    />
+                    <span style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--dv-text-primary)' }}>
+                      SkinsRestorer
+                    </span>
+                  </div>
                 </div>
 
-                <DvButton
-                  type="button"
-                  variant="secondary"
-                  icon="fa-wand-magic-sparkles"
-                  loading={loadingServerLoader}
-                  disabled={serverLoaderType === 'none'}
-                  onClick={() => handleAutoFillServerLoader(serverLoaderType)}
-                >
-                  {loadingServerLoader ? (isRu ? 'Поиск...' : 'Searching...') : (isRu ? 'Автонастройка' : 'Autofill')}
-                </DvButton>
+                {serverLoaderType !== 'none' && (
+                  <div className="dl-glass-subtle" style={{ padding: '12px', display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: '12px' }}>
+                    <div>
+                      <label style={labelStyle}>{isRu ? 'URL скачивания ядра сервера' : 'Server Core Download URL'}</label>
+                      <input type="text" placeholder="https://github.com/.../arclight.jar" value={serverLoaderUrl} onChange={e => setServerLoaderUrl(e.target.value)} className="dl-mono" />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>{isRu ? 'Имя файла ядра' : 'Server Core File Name'}</label>
+                      <input type="text" placeholder="arclight-forge-xxxx.jar" value={serverLoaderName} onChange={e => setServerLoaderName(e.target.value)} className="dl-mono" />
+                    </div>
+                  </div>
+                )}
+              </GlassPanel>
 
-                <div style={{ paddingBottom: '8px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <DvToggle
-                    checked={autoInstallSkinsRestorer}
-                    onChange={setAutoInstallSkinsRestorer}
-                    label="SkinsRestorer"
+              <GlassPanel variant="glass" padding="16px" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                  <span className="dl-eyebrow">{isRu ? 'Мониторинг сервера' : 'Server Monitoring'}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    {rconLoading && (
+                      <span style={{ fontSize: '11px', color: 'var(--dv-text-muted)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <i className="fa-solid fa-circle-notch fa-spin" style={{ color: 'var(--dl-accent)' }} />
+                        {isRu ? 'Загрузка настроек...' : 'Loading settings...'}
+                      </span>
+                    )}
+                    <DvSegmented
+                      size="sm"
+                      value={serverMode}
+                      onChange={(val) => {
+                        setServerMode(val);
+                        setRconTestResult(null);
+                      }}
+                      items={[
+                        { id: 'rcon', label: 'RCON', icon: 'fa-terminal' },
+                        { id: 'mod', label: isRu ? 'Серверный мод (Push)' : 'Server Mod (Push)', icon: 'fa-satellite-dish' },
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '10px', cursor: 'pointer', userSelect: 'none' }}>
+                  <input
+                    type="checkbox"
+                    checked={serverEnabled}
+                    onChange={e => setServerEnabled(e.target.checked)}
+                    style={{ width: '16px', height: '16px', accentColor: 'var(--dl-accent)', cursor: 'pointer' }}
                   />
                   <span style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--dv-text-primary)' }}>
-                    SkinsRestorer
+                    {isRu
+                      ? 'Показывать статус сервера и игроков на странице сборки'
+                      : 'Show server status and online players on the pack page'}
+                  </span>
+                </label>
+
+                {serverMode === 'rcon' ? (
+                  <>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
+                      <div>
+                        <label style={labelStyle}>{isRu ? 'Публичный IP для игроков' : 'Public IP for Players'}</label>
+                        <input
+                          type="text"
+                          placeholder="play.diverlin.ru:25565"
+                          value={serverPublicAddress}
+                          onChange={e => setServerPublicAddress(e.target.value)}
+                          className="dl-mono"
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>{isRu ? 'Команда TPS' : 'TPS Command'}</label>
+                        <DvSelect
+                          value={tpsCommand}
+                          options={[
+                            { value: 'auto', label: isRu ? 'auto (автоопределение)' : 'auto (auto-detect)' },
+                            { value: 'neoforge tps', label: 'neoforge tps' },
+                            { value: 'forge tps', label: 'forge tps' },
+                            { value: 'spark tps', label: 'spark tps' },
+                            { value: 'tps', label: 'tps' },
+                          ]}
+                          onChange={setTpsCommand}
+                          mono
+                        />
+                      </div>
+                    </div>
+
+                    <div className="dl-glass-subtle" style={{ padding: '12px', display: 'grid', gridTemplateColumns: '1.3fr 0.65fr 1.35fr', gap: '12px' }}>
+                      <div>
+                        <label style={labelStyle}>{isRu ? 'RCON хост' : 'RCON Host'}</label>
+                        <input
+                          type="text"
+                          placeholder="127.0.0.1"
+                          value={rconHost}
+                          onChange={e => setRconHost(e.target.value)}
+                          className="dl-mono"
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>{isRu ? 'RCON порт' : 'RCON Port'}</label>
+                        <input
+                          type="number"
+                          min="1"
+                          max="65535"
+                          placeholder="25575"
+                          value={rconPort}
+                          onChange={e => setRconPort(e.target.value)}
+                          className="dl-mono"
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>{isRu ? 'RCON пароль' : 'RCON Password'}</label>
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder={
+                            rconHasPassword
+                              ? (isRu ? 'Пароль сохранён — оставьте пустым, чтобы не менять' : 'Password saved — leave blank to keep')
+                              : (isRu ? 'Введите RCON пароль' : 'Enter RCON password')
+                          }
+                          value={rconPassword}
+                          onChange={e => setRconPassword(e.target.value)}
+                          className="dl-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                      <DvButton
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        icon="fa-plug-circle-check"
+                        loading={rconTesting}
+                        onClick={handleTestRcon}
+                      >
+                        {isRu ? 'Проверить RCON' : 'Test RCON'}
+                      </DvButton>
+
+                      {rconTestResult && (
+                        <span
+                          className="dl-mono"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            fontSize: '11.5px',
+                            fontWeight: 600,
+                            padding: '5px 10px',
+                            borderRadius: 'var(--dv-radius-sm)',
+                            background: rconTestResult.ok ? 'rgba(74, 222, 128, 0.12)' : 'rgba(248, 113, 113, 0.14)',
+                            border: `1px solid ${rconTestResult.ok ? 'rgba(74, 222, 128, 0.35)' : 'rgba(248, 113, 113, 0.38)'}`,
+                            color: rconTestResult.ok ? 'var(--dv-success)' : 'var(--dv-danger)',
+                          }}
+                        >
+                          <i className={`fa-solid ${rconTestResult.ok ? 'fa-circle-check' : 'fa-circle-exclamation'}`} />
+                          <span>{rconTestResult.text}</span>
+                        </span>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {divStatusManifestLoading ? (
+                      <div
+                        className="dl-glass-subtle"
+                        style={{
+                          padding: '10px 12px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          fontSize: '12px',
+                          color: 'var(--dv-text-muted)',
+                        }}
+                      >
+                        <i className="fa-solid fa-circle-notch fa-spin" style={{ color: 'var(--dl-accent)' }} />
+                        <span>
+                          {isRu
+                            ? 'Проверка доступности серверного мода DivStatus...'
+                            : 'Checking DivStatus server mod availability...'}
+                        </span>
+                      </div>
+                    ) : matchedDivStatusMod ? (
+                      <div
+                        className="dl-glass-subtle"
+                        style={{
+                          padding: '12px 14px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '12px',
+                          flexWrap: 'wrap',
+                          borderColor: 'var(--dl-accent-border)',
+                          background: 'var(--dl-accent-soft)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                          <div
+                            style={{
+                              width: '32px',
+                              height: '32px',
+                              borderRadius: 'var(--dv-radius-sm)',
+                              background: 'rgba(255,255,255,0.08)',
+                              border: '1px solid var(--dl-accent-border)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              color: 'var(--dl-accent)',
+                              flexShrink: 0,
+                            }}
+                          >
+                            <i className="fa-solid fa-cube" />
+                          </div>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <span className="dl-mono" style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--dv-text-primary)' }}>
+                                {`DivStatus v${matchedDivStatusMod.modVersion} (${matchedDivStatusMod.loader} ${matchedDivStatusMod.mcVersion})`}
+                              </span>
+                              {typeof matchedDivStatusMod.size === 'number' && (
+                                <span
+                                  className="dl-mono"
+                                  style={{
+                                    fontSize: '10.5px',
+                                    fontWeight: 600,
+                                    padding: '1px 6px',
+                                    borderRadius: 'var(--dv-radius-xs)',
+                                    background: 'rgba(0,0,0,0.22)',
+                                    color: 'var(--dv-text-secondary)',
+                                  }}
+                                >
+                                  {formatFileSize(matchedDivStatusMod.size)}
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ fontSize: '11.5px', color: 'var(--dv-text-secondary)', marginTop: '2px' }}>
+                              {isRu
+                                ? 'Поместите .jar в папку mods/ сервера и скопируйте конфиг ниже.'
+                                : 'Place the .jar in your server mods/ folder and copy the config below.'}
+                            </div>
+                          </div>
+                        </div>
+
+                        <DvButton
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          icon="fa-download"
+                          onClick={() => handleDownloadDivStatusMod(matchedDivStatusMod)}
+                        >
+                          {isRu ? 'Скачать мод (.jar)' : 'Download mod (.jar)'}
+                        </DvButton>
+                      </div>
+                    ) : divStatusManifest && !divStatusManifestError ? (
+                      <div
+                        className="dl-glass-subtle"
+                        style={{
+                          padding: '10px 12px',
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: '8px',
+                          fontSize: '12px',
+                          borderColor: 'rgba(251, 191, 36, 0.35)',
+                          background: 'rgba(251, 191, 36, 0.08)',
+                          color: 'var(--dv-warning, #fbbf24)',
+                        }}
+                      >
+                        <i className="fa-solid fa-circle-info" style={{ marginTop: '2px', flexShrink: 0 }} />
+                        <span style={{ color: 'var(--dv-text-secondary)' }}>
+                          {isRu
+                            ? `Для ${effectiveServerLoader || 'выбранного ядра'} ${normalizedMcVersion || ''} пока нет готового мода DivStatus — используйте RCON или загрузите сборку в DivLauncher/server-mods/divstatus/.`
+                            : `No prebuilt DivStatus mod for ${effectiveServerLoader || 'selected loader'} ${normalizedMcVersion || ''} yet — use RCON or upload a build to DivLauncher/server-mods/divstatus/.`}
+                        </span>
+                      </div>
+                    ) : null}
+
+                    <div>
+                      <label style={labelStyle}>{isRu ? 'Публичный IP для игроков' : 'Public IP for Players'}</label>
+                      <input
+                        type="text"
+                        placeholder="play.diverlin.ru:25565"
+                        value={serverPublicAddress}
+                        onChange={e => setServerPublicAddress(e.target.value)}
+                        className="dl-mono"
+                      />
+                    </div>
+
+                    <div className="dl-glass-subtle" style={{ padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <div style={{ display: 'flex', gap: '10px', alignItems: 'end', flexWrap: 'wrap' }}>
+                        <div style={{ flex: 1, minWidth: '220px' }}>
+                          <label style={labelStyle}>{isRu ? 'Секретный токен мода' : 'Secret Mod Token'}</label>
+                          <input
+                            type="text"
+                            placeholder={isRu ? 'Оставьте пустым для автогенерации при сохранении' : 'Leave blank to auto-generate on save'}
+                            value={modToken}
+                            onChange={e => {
+                              setModToken(e.target.value);
+                              setConfigCopied(false);
+                            }}
+                            className="dl-mono"
+                          />
+                        </div>
+                        <DvButton
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          icon="fa-key"
+                          onClick={handleGenerateModToken}
+                        >
+                          {isRu ? 'Сгенерировать' : 'Generate'}
+                        </DvButton>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                      <DvButton
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        icon={configCopied ? 'fa-check' : 'fa-copy'}
+                        onClick={handleCopyModConfig}
+                      >
+                        {configCopied
+                          ? (isRu ? 'Скопировано!' : 'Copied!')
+                          : (isRu ? 'Копировать конфиг (divstatus-server.toml)' : 'Copy config (divstatus-server.toml)')}
+                      </DvButton>
+
+                      <DvButton
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        icon="fa-plug-circle-check"
+                        loading={rconTesting}
+                        onClick={handleTestRcon}
+                      >
+                        {isRu ? 'Проверить связь' : 'Check Connection'}
+                      </DvButton>
+
+                      {rconTestResult && (
+                        <span
+                          className="dl-mono"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            fontSize: '11.5px',
+                            fontWeight: 600,
+                            padding: '5px 10px',
+                            borderRadius: 'var(--dv-radius-sm)',
+                            background: rconTestResult.ok ? 'rgba(74, 222, 128, 0.12)' : 'rgba(248, 113, 113, 0.14)',
+                            border: `1px solid ${rconTestResult.ok ? 'rgba(74, 222, 128, 0.35)' : 'rgba(248, 113, 113, 0.38)'}`,
+                            color: rconTestResult.ok ? 'var(--dv-success)' : 'var(--dv-danger)',
+                          }}
+                        >
+                          <i className={`fa-solid ${rconTestResult.ok ? 'fa-circle-check' : 'fa-circle-exclamation'}`} />
+                          <span>{rconTestResult.text}</span>
+                        </span>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                <div style={{ fontSize: '11px', color: 'var(--dv-text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <i className="fa-solid fa-shield-halved" style={{ color: 'var(--dl-accent)', fontSize: '11px' }} />
+                  <span>
+                    {serverMode === 'mod'
+                      ? (isRu
+                        ? 'Секретный токен мода хранится только на сервере авторизации и никогда не попадает в публичный modpacks.json.'
+                        : 'The secret mod token is stored only on the auth backend and is never written to public modpacks.json.')
+                      : (isRu
+                        ? 'Учётные данные RCON сохраняются только на сервере авторизации и никогда не попадают в публичный modpacks.json.'
+                        : 'RCON credentials are stored only on the auth backend and are never written to public modpacks.json.')}
                   </span>
                 </div>
-              </div>
-
-              {serverLoaderType !== 'none' && (
-                <div className="dl-glass-subtle" style={{ padding: '12px', display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: '12px' }}>
-                  <div>
-                    <label style={labelStyle}>{isRu ? 'URL скачивания ядра сервера' : 'Server Core Download URL'}</label>
-                    <input type="text" placeholder="https://github.com/.../arclight.jar" value={serverLoaderUrl} onChange={e => setServerLoaderUrl(e.target.value)} className="dl-mono" />
-                  </div>
-                  <div>
-                    <label style={labelStyle}>{isRu ? 'Имя файла ядра' : 'Server Core File Name'}</label>
-                    <input type="text" placeholder="arclight-forge-xxxx.jar" value={serverLoaderName} onChange={e => setServerLoaderName(e.target.value)} className="dl-mono" />
-                  </div>
-                </div>
-              )}
-            </GlassPanel>
+              </GlassPanel>
+            </>
           )}
         </div>
 

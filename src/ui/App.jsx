@@ -104,6 +104,7 @@ export default function App() {
   const [modsInitialProjectType, setModsInitialProjectType] = useState(null);
   const [forceModsCatalog, setForceModsCatalog] = useState(false);
   const [viewedProfile, setViewedProfile] = useState(null);
+  const [profileReturnPage, setProfileReturnPage] = useState('users');
   const [editingPack, setEditingPack] = useState(null);
   const [promotingPack, setPromotingPack] = useState(null);
   const [importExportTab, setImportExportTab] = useState('import');
@@ -203,6 +204,7 @@ export default function App() {
   const [clientStatus, setClientStatus] = useState('');
   const [clientConsoleLogs, setClientConsoleLogs] = useState([]);
   const [runningPackId, setRunningPackId] = useState(null);
+  const [runningPackNameFallback, setRunningPackNameFallback] = useState('');
   const [playtime, setPlaytime] = useState(0);
 
   const currentPackRef = useRef(currentPack);
@@ -210,6 +212,9 @@ export default function App() {
   const isLaunchingRef = useRef(false);
   const fullLogsRef = useRef([]);
   const sessionStartRef = useRef(null);
+  const sessionTickedMsRef = useRef(0);
+  const suppressOfflineOnUnloadRef = useRef(false);
+  const restoredServerLogsRef = useRef(false);
   const profileRef = useRef(profile);
   const isPlayingRef = useRef(false);
 
@@ -221,10 +226,10 @@ export default function App() {
 
   useEffect(() => {
     if (currentPack) {
+      const savedTime = parseInt(localStorage.getItem(`playtime_${currentPack.id}`) || '0', 10) || 0;
       if (runningPackId && currentPack.id === runningPackId) {
-        // Keeps dynamic counter intact
+        setPlaytime(prev => Math.max(prev, savedTime));
       } else {
-        const savedTime = parseInt(localStorage.getItem(`playtime_${currentPack.id}`) || '0', 10);
         setPlaytime(savedTime);
       }
     }
@@ -258,9 +263,10 @@ export default function App() {
           sessionStartRef.current = now;
           return;
         }
-        const saved = parseInt(localStorage.getItem(`playtime_${runningPackId}`) || '0', 10);
+        const saved = parseInt(localStorage.getItem(`playtime_${runningPackId}`) || '0', 10) || 0;
         const newTotal = saved + playedMs;
-        localStorage.setItem(`playtime_${runningPackId}`, newTotal);
+        localStorage.setItem(`playtime_${runningPackId}`, String(newTotal));
+        sessionTickedMsRef.current += playedMs;
         if (currentPackRef.current && currentPackRef.current.id === runningPackId) {
           setPlaytime(newTotal);
         }
@@ -315,6 +321,7 @@ export default function App() {
             setIsPlaying(true);
             setClientStatus(t('client_playing'));
             sessionStartRef.current = Date.now();
+            sessionTickedMsRef.current = 0;
 
             if (currentPackRef.current && window.electronAPI.setDiscordPlaying) {
               window.electronAPI.setDiscordPlaying(currentPackRef.current.name, profileRef.current?.name, !!profileRef.current?.isOffline, lang);
@@ -348,21 +355,48 @@ export default function App() {
       updateOnlineActivity('online', null);
     });
 
-    window.electronAPI.onClosed(() => {
-      if (sessionStartRef.current && runningPackIdRef.current) {
-        if (typeof sessionStartRef.current === 'number' && sessionStartRef.current > 0) {
+    window.electronAPI.onClosed((event, payload) => {
+      const hasPayload = payload && typeof payload === 'object';
+      const targetPackId = (hasPayload && payload.packId) || runningPackIdRef.current;
+
+      if (targetPackId) {
+        if (hasPayload && typeof payload.elapsedSec === 'number' && payload.elapsedSec > 0) {
+          const totalSessionMs = Math.floor(payload.elapsedSec * 1000);
+          const alreadyAddedMs = sessionTickedMsRef.current || 0;
+          const remainingMs = Math.max(0, totalSessionMs - alreadyAddedMs);
+          if (remainingMs > 0) {
+            const saved = parseInt(localStorage.getItem(`playtime_${targetPackId}`) || '0', 10) || 0;
+            const newTotal = saved + remainingMs;
+            localStorage.setItem(`playtime_${targetPackId}`, String(newTotal));
+            if (currentPackRef.current && currentPackRef.current.id === targetPackId) {
+              setPlaytime(newTotal);
+            }
+          }
+        } else if (sessionStartRef.current && typeof sessionStartRef.current === 'number' && sessionStartRef.current > 0) {
           const now = Date.now();
           const playedMs = now - sessionStartRef.current;
           if (playedMs > 0 && playedMs <= 24 * 60 * 60 * 1000) {
-            const saved = parseInt(localStorage.getItem(`playtime_${runningPackIdRef.current}`) || '0', 10);
+            const saved = parseInt(localStorage.getItem(`playtime_${targetPackId}`) || '0', 10) || 0;
             const newTotal = saved + playedMs;
-            localStorage.setItem(`playtime_${runningPackIdRef.current}`, newTotal);
-            if (currentPackRef.current && currentPackRef.current.id === runningPackIdRef.current) {
+            localStorage.setItem(`playtime_${targetPackId}`, String(newTotal));
+            if (currentPackRef.current && currentPackRef.current.id === targetPackId) {
               setPlaytime(newTotal);
             }
           }
         }
-        sessionStartRef.current = null;
+      }
+      sessionStartRef.current = null;
+      sessionTickedMsRef.current = 0;
+
+      if (hasPayload && payload.code !== 0 && payload.code !== null && payload.code !== undefined) {
+        const displayName = payload.packName || currentPackRef.current?.name || 'Minecraft';
+        showAlert(
+          lang === 'ru' ? 'Аварийное завершение игры' : 'Game Crashed',
+          lang === 'ru'
+            ? `Игра «${displayName}» завершилась с ошибкой (код ${payload.code})`
+            : `Game "${displayName}" exited with error (code ${payload.code})`,
+          'error'
+        );
       }
 
       setClientStatus(t('client_closed'));
@@ -371,6 +405,7 @@ export default function App() {
       setIsUpdating(false);
       setClientConsoleLogs([]);
       setRunningPackId(null);
+      setRunningPackNameFallback('');
 
       if (window.electronAPI.setDiscordIdle) {
         window.electronAPI.setDiscordIdle(profileRef.current?.name, !!profileRef.current?.isOffline, lang);
@@ -392,10 +427,18 @@ export default function App() {
     setIsLaunching(true);
     setIsPlaying(false);
     setRunningPackId(pack.id);
+    setRunningPackNameFallback(pack.name || '');
+    sessionStartRef.current = null;
+    sessionTickedMsRef.current = 0;
     setClientStatus(t('client_launching'));
     fullLogsRef.current = [t('client_launching')];
     setClientConsoleLogs([t('client_launching')]);
-    window.electronAPI.launchGame(options);
+    const afterLaunchMode = localStorage.getItem('launcher_after_launch') || 'tray';
+    window.electronAPI.launchGame({
+      ...options,
+      afterLaunchMode,
+      lang,
+    });
   };
 
   const handleKillGame = () => {
@@ -450,6 +493,54 @@ export default function App() {
       setToasts(prev => prev.filter(item => item.id !== id));
     }, 4500);
   }, []);
+
+  const handleOpenUserProfile = useCallback(async (player) => {
+    if (!player || !player.name) return;
+    if (profile?.isOffline) {
+      showAlert(
+        lang === 'ru' ? 'Офлайн-режим' : 'Offline Mode',
+        lang === 'ru' ? 'Просмотр профилей доступен только при онлайн-входе.' : 'Viewing profiles is only available when signed in online.',
+        'info'
+      );
+      return;
+    }
+
+    const ownName = (profile?.username || profile?.name || '').toLowerCase();
+    const targetName = String(player.name).toLowerCase();
+    if ((player.id != null && profile?.id != null && player.id === profile.id) || (ownName && targetName === ownName)) {
+      setViewedProfile(null);
+      setProfileReturnPage('client');
+      setCurrentPage('profile');
+      return;
+    }
+
+    try {
+      const res = await window.electronAPI?.getUsers?.();
+      if (res?.success && Array.isArray(res.users)) {
+        const found = res.users.find(
+          (u) =>
+            (player.id != null && u.id === player.id) ||
+            (u.username && u.username.toLowerCase() === targetName)
+        );
+        if (found) {
+          setViewedProfile({ ...found, name: found.username });
+          setProfileReturnPage('client');
+          setCurrentPage('profile');
+          return;
+        }
+      }
+    } catch (err) {
+      console.error('Failed to resolve player profile:', err);
+    }
+
+    showAlert(
+      lang === 'ru' ? 'Профиль не найден' : 'Profile not found',
+      lang === 'ru'
+        ? `Игрок «${player.name}» не зарегистрирован в лаунчере.`
+        : `Player "${player.name}" is not registered in the launcher.`,
+      'info'
+    );
+  }, [profile, lang, showAlert]);
 
   const handleLogout = async () => {
     if (window.electronAPI?.customLogout) {
@@ -526,7 +617,81 @@ export default function App() {
   }, [profile, updateOnlineActivity]);
 
   useEffect(() => {
+    const unsub = window.electronAPI?.onEnteringTrayMode?.(() => {
+      suppressOfflineOnUnloadRef.current = true;
+    });
+    return () => {
+      if (typeof unsub === 'function') unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!window.electronAPI?.getRuntimeState) return;
+    let cancelled = false;
+    window.electronAPI.getRuntimeState()
+      .then((state) => {
+        if (cancelled || !state) return;
+
+        if (state.pendingPlaytimeDeltas && typeof state.pendingPlaytimeDeltas === 'object') {
+          for (const [packId, deltaSec] of Object.entries(state.pendingPlaytimeDeltas)) {
+            const sec = Number(deltaSec);
+            if (!packId || !Number.isFinite(sec) || sec <= 0) continue;
+            const deltaMs = Math.floor(sec * 1000);
+            const saved = parseInt(localStorage.getItem(`playtime_${packId}`) || '0', 10) || 0;
+            const newTotal = saved + deltaMs;
+            localStorage.setItem(`playtime_${packId}`, String(newTotal));
+            if (currentPackRef.current && currentPackRef.current.id === packId) {
+              setPlaytime(newTotal);
+            }
+          }
+        }
+
+        if (state.runningGame && state.runningGame.packId) {
+          const { packId, packName, startedAt } = state.runningGame;
+          setRunningPackId(packId);
+          setRunningPackNameFallback(packName || '');
+          setIsLaunching(false);
+          setIsPlaying(true);
+          setClientStatus(t('client_playing'));
+          sessionStartRef.current = typeof startedAt === 'number' && startedAt > 0 ? startedAt : Date.now();
+          sessionTickedMsRef.current = 0;
+          const saved = parseInt(localStorage.getItem(`playtime_${packId}`) || '0', 10) || 0;
+          if (currentPackRef.current && currentPackRef.current.id === packId) {
+            setPlaytime(saved);
+          }
+        }
+
+        if (state.runningServer) {
+          setIsServerRunning(true);
+        }
+        if (Array.isArray(state.serverLogs) && state.serverLogs.length > 0) {
+          restoredServerLogsRef.current = true;
+          setServerLogs(state.serverLogs.slice(-MAX_SERVER_LOG_LINES).join('\n') + '\n');
+        }
+
+        if (state.pendingCrash) {
+          const { packName, code } = state.pendingCrash;
+          const displayName = packName || 'Minecraft';
+          showAlert(
+            lang === 'ru' ? 'Аварийное завершение игры' : 'Game Crashed',
+            lang === 'ru'
+              ? `Игра «${displayName}» завершилась с ошибкой (код ${code})`
+              : `Game "${displayName}" exited with error (code ${code})`,
+            'error'
+          );
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to get runtime state:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     const handleBeforeUnload = () => {
+      if (suppressOfflineOnUnloadRef.current) return;
       if (profileRef.current && !profileRef.current.isOffline) {
         updateOnlineActivity('offline', null);
       }
@@ -598,7 +763,9 @@ export default function App() {
               const lastPack = localData.find(p => p.id === savedPackId);
               const packToSelect = lastPack || localData[0];
               setCurrentPack(packToSelect);
-              setServerLogs(lang === 'ru' ? `Оффлайн. Выбрана локальная сборка: ${packToSelect.name}.\n` : `Offline. Local pack selected: ${packToSelect.name}.\n`);
+              if (!restoredServerLogsRef.current) {
+                setServerLogs(lang === 'ru' ? `Оффлайн. Выбрана локальная сборка: ${packToSelect.name}.\n` : `Offline. Local pack selected: ${packToSelect.name}.\n`);
+              }
             } else {
               setModpacks([]);
               setCurrentPack(null);
@@ -644,7 +811,9 @@ export default function App() {
           const packToSelect = lastPack || combinedData[0];
 
           setCurrentPack(packToSelect);
-          setServerLogs(lang === 'ru' ? `Выбрана сборка: ${packToSelect.name}. Сервер готов к запуску...\n` : `Pack selected: ${packToSelect.name}. Server ready to launch...\n`);
+          if (!restoredServerLogsRef.current) {
+            setServerLogs(lang === 'ru' ? `Выбрана сборка: ${packToSelect.name}. Сервер готов к запуску...\n` : `Pack selected: ${packToSelect.name}. Server ready to launch...\n`);
+          }
         } else {
           setCurrentPage('builds');
         }
@@ -1019,11 +1188,12 @@ export default function App() {
             onPlaytimeChange={setPlaytime}
             onExportLogs={handleExportLogs}
             setClientStatus={setClientStatus}
-            runningPackName={modpacks.find(p => p.id === runningPackId)?.name || ''}
+            runningPackName={modpacks.find(p => p.id === runningPackId)?.name || runningPackNameFallback || ''}
             showConfirm={showConfirm}
             showAlert={showAlert}
             launchError={launchError}
             onClearLaunchError={() => setLaunchError(null)}
+            onOpenUserProfile={handleOpenUserProfile}
           />
         );
       case 'pack-settings':
@@ -1074,6 +1244,7 @@ export default function App() {
             active={true}
             onViewProfile={(user) => {
               setViewedProfile({ ...user, name: user.username });
+              setProfileReturnPage('users');
               setCurrentPage('profile');
             }}
           />
@@ -1089,7 +1260,7 @@ export default function App() {
             profile={targetProfile}
             isOwnProfile={!viewedProfile || viewedProfile.uuid === profile.uuid}
             onBack={() => {
-              setCurrentPage('users');
+              setCurrentPage(profileReturnPage || 'users');
               setViewedProfile(null);
             }}
             onLogout={handleLogout}

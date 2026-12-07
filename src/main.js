@@ -4,7 +4,7 @@ try {
 } catch (_) {}
 
 require('dotenv').config();
-const { app, BrowserWindow, ipcMain, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, Tray, Menu, nativeImage } = require('electron');
 
 // Задаём AppUserModelId ДО создания окна — иначе уведомления покажут иконку Electron
 app.setAppUserModelId('ru.diverlin.divlauncher');
@@ -21,6 +21,7 @@ const AdmZip = require('adm-zip');
 
 const setupClient = require('./core/client');
 const setupServer = require('./core/server');
+const { isServerRunning, getServerLogBuffer } = setupServer;
 const { resolveClientPath } = require('./core/buildsConfig');
 const { normalizeRelPath, safeResolvePath } = require('./core/packSync');
 const { inferContentType } = require('./core/packFilter');
@@ -183,7 +184,191 @@ function resolveLocalFileRequestPath(requestUrl) {
   return normalized;
 }
 
-let mainWindow;
+let mainWindow = null;
+let isInTrayMode = false;
+let tray = null;
+let trayContext = { activePackName: null, hasRunningServer: false };
+let trayDestroyTimer = null;
+let autoUpdaterInitialized = false;
+let hasCheckedUpdatesOnStart = false;
+
+function sendToMainWindow(channel, ...args) {
+  try {
+    if (
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      mainWindow.webContents &&
+      !mainWindow.webContents.isDestroyed()
+    ) {
+      mainWindow.webContents.send(channel, ...args);
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+function getTrayIcon() {
+  const icoPath = path.join(__dirname, '..', 'icon.ico');
+  const pngPath = path.join(__dirname, '..', 'icon.png');
+  const chosenPath = fs.existsSync(icoPath) ? icoPath : pngPath;
+  return nativeImage.createFromPath(chosenPath);
+}
+
+function buildTrayMenu(ctx) {
+  let statusLabel = 'Работает в фоне';
+  if (ctx.activePackName && ctx.hasRunningServer) {
+    statusLabel = `Играет: ${ctx.activePackName} • Сервер запущен`;
+  } else if (ctx.activePackName) {
+    statusLabel = `Играет: ${ctx.activePackName}`;
+  } else if (ctx.hasRunningServer) {
+    statusLabel = 'Сервер запущен';
+  }
+
+  return Menu.buildFromTemplate([
+    {
+      label: 'Открыть лаунчер',
+      click: () => restoreMainWindow()
+    },
+    {
+      label: statusLabel,
+      enabled: false
+    },
+    { type: 'separator' },
+    {
+      label: 'Выход',
+      click: () => {
+        isInTrayMode = false;
+        destroyTray();
+        app.quit();
+      }
+    }
+  ]);
+}
+
+function destroyTray() {
+  if (tray) {
+    try {
+      if (!tray.isDestroyed()) tray.destroy();
+    } catch (_) {}
+    tray = null;
+  }
+}
+
+function ensureTray(context = {}) {
+  trayContext = { ...trayContext, ...context };
+  if (!tray || tray.isDestroyed()) {
+    tray = new Tray(getTrayIcon());
+    tray.on('click', () => restoreMainWindow());
+    tray.on('double-click', () => restoreMainWindow());
+  }
+  const tooltip = trayContext.activePackName
+    ? `DivLauncher — ${trayContext.activePackName}`
+    : 'DivLauncher';
+  tray.setToolTip(tooltip);
+  tray.setContextMenu(buildTrayMenu(trayContext));
+}
+
+function updateTrayContext(context = {}) {
+  trayContext = { ...trayContext, ...context };
+  if (tray && !tray.isDestroyed()) {
+    const tooltip = trayContext.activePackName
+      ? `DivLauncher — ${trayContext.activePackName}`
+      : 'DivLauncher';
+    tray.setToolTip(tooltip);
+    tray.setContextMenu(buildTrayMenu(trayContext));
+  }
+}
+
+function enterTrayMode(context = {}) {
+  isInTrayMode = true;
+  ensureTray(context);
+
+  if (trayDestroyTimer) {
+    clearTimeout(trayDestroyTimer);
+    trayDestroyTimer = null;
+  }
+
+  sendToMainWindow('entering-tray-mode');
+
+  trayDestroyTimer = setTimeout(() => {
+    trayDestroyTimer = null;
+    if (!isInTrayMode) return;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const winToDestroy = mainWindow;
+      mainWindow = null;
+      winToDestroy.destroy();
+    } else {
+      mainWindow = null;
+    }
+  }, 80);
+}
+
+function restoreMainWindow() {
+  if (trayDestroyTimer) {
+    clearTimeout(trayDestroyTimer);
+    trayDestroyTimer = null;
+  }
+  isInTrayMode = false;
+  destroyTray();
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    return;
+  }
+
+  createWindow();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.show();
+    mainWindow.focus();
+  }
+}
+
+function exitAppKeepingGame() {
+  if (trayDestroyTimer) {
+    clearTimeout(trayDestroyTimer);
+    trayDestroyTimer = null;
+  }
+  isInTrayMode = false;
+  isCleanExit = true;
+  destroyTray();
+
+  Promise.race([
+    sendOfflinePresence(),
+    new Promise((resolve) => setTimeout(resolve, 1800))
+  ]).finally(() => {
+    app.exit(0);
+  });
+}
+
+function setupAutoUpdater() {
+  if (autoUpdaterInitialized) return;
+  autoUpdaterInitialized = true;
+
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('update-available', (info) => {
+    sendToMainWindow('update-available', info.version);
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    sendToMainWindow('update-not-available');
+  });
+
+  autoUpdater.on('download-progress', (progressObj) => {
+    sendToMainWindow('update-progress', Math.round(progressObj.percent));
+  });
+
+  autoUpdater.on('update-downloaded', () => {
+    sendToMainWindow('update-downloaded');
+  });
+
+  ipcMain.on('restart-and-install', () => {
+    autoUpdater.quitAndInstall(false, true);
+  });
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -206,15 +391,15 @@ function createWindow() {
   });
 
   mainWindow.on('maximize', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('window-maximized-changed', true);
-    }
+    sendToMainWindow('window-maximized-changed', true);
   });
 
   mainWindow.on('unmaximize', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('window-maximized-changed', false);
-    }
+    sendToMainWindow('window-maximized-changed', false);
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
   });
 
   mainWindow.webContents.setUserAgent("Mozilla/5.0 (Windows NT 5.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36".replace("Windows NT 5.0", "Windows NT 10.0"));
@@ -226,37 +411,13 @@ function createWindow() {
     mainWindow.webContents.openDevTools();
   }
 
-  // Настраиваем автоапдейтер
-  autoUpdater.autoDownload = false;
-  autoUpdater.autoInstallOnAppQuit = true;
-
-  // Проверяем обновления, как только окно загрузилось
-  mainWindow.once('ready-to-show', () => {
-    autoUpdater.checkForUpdatesAndNotify();
-  });
-
-  // Отправляем события на фронтенд
-  autoUpdater.on('update-available', (info) => {
-    mainWindow.webContents.send('update-available', info.version);
-  });
-
-  autoUpdater.on('update-not-available', () => {
-    mainWindow.webContents.send('update-not-available');
-  });
-
-  autoUpdater.on('download-progress', (progressObj) => {
-    // Отправляем процент загрузки (округляем до целого числа)
-    mainWindow.webContents.send('update-progress', Math.round(progressObj.percent));
-  });
-
-  autoUpdater.on('update-downloaded', () => {
-    mainWindow.webContents.send('update-downloaded');
-  });
-
-  // Слушаем команду из React на перезапуск
-  ipcMain.on('restart-and-install', () => {
-    autoUpdater.quitAndInstall(false, true);
-  });
+  // Проверяем обновления один раз при первом запуске окна
+  if (!hasCheckedUpdatesOnStart) {
+    hasCheckedUpdatesOnStart = true;
+    mainWindow.once('ready-to-show', () => {
+      autoUpdater.checkForUpdatesAndNotify();
+    });
+  }
 
   // Грузим собранный билд React из папки dist-ui
   mainWindow.loadFile(path.join(__dirname, '..', 'dist-ui', 'index.html'));
@@ -369,13 +530,25 @@ app.whenReady().then(() => {
     }
   });
 
+  setupAutoUpdater();
   createWindow();
-  setupClient(ipcMain, { releaseLocalFileHandles });
-  setupServer(ipcMain, mainWindow);
+  setupClient(ipcMain, {
+    releaseLocalFileHandles,
+    sendToMainWindow,
+    enterTrayMode,
+    restoreMainWindow,
+    updateTrayContext,
+    exitAppKeepingGame,
+    isInTrayMode: () => isInTrayMode,
+    isServerRunning,
+    getServerLogBuffer
+  });
+  setupServer(ipcMain, { sendToMainWindow });
   initDiscord();
 });
 
 app.on('window-all-closed', () => {
+  if (isInTrayMode) return;
   if (process.platform !== 'darwin') app.quit();
 });
 
@@ -386,10 +559,18 @@ async function sendOfflinePresence() {
     let token = global.launcherAuthToken;
     if (!token) {
       try {
-        const cacheFile = path.join(app.getPath('appData'), 'div-launcher', 'custom_auth.json');
-        if (fs.existsSync(cacheFile)) {
-          const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-          token = cached.webToken;
+        const cacheCandidates = [
+          path.join(app.getPath('userData'), 'custom_auth_cache.json'),
+          path.join(app.getPath('appData'), 'div-launcher', 'custom_auth.json')
+        ];
+        for (const cacheFile of cacheCandidates) {
+          if (fs.existsSync(cacheFile)) {
+            const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+            if (cached && cached.webToken) {
+              token = cached.webToken;
+              break;
+            }
+          }
         }
       } catch (_) {}
     }
@@ -406,6 +587,10 @@ async function sendOfflinePresence() {
 
 let isCleanExit = false;
 app.on('before-quit', (e) => {
+  if (isInTrayMode) {
+    isInTrayMode = false;
+    destroyTray();
+  }
   if (isCleanExit) return;
   e.preventDefault();
   isCleanExit = true;
